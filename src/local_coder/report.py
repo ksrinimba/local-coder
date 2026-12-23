@@ -72,7 +72,7 @@ def _untraced(title: str, edges: Sequence[Edge], queries: CodeQueries) -> list[s
     return _section(title, rows)
 
 
-def uses(queries: CodeQueries, targets: list[Node], result: Uses) -> str:
+def uses(queries: CodeQueries, targets: list[Node], result: Uses, show_tests: bool) -> str:
     def row(link: Link) -> tuple[str, ...]:
         how = USED_BY[link.kind] if link.depth == 1 else f"through {link.via.qualified_name}"
         return (
@@ -85,9 +85,16 @@ def uses(queries: CodeQueries, targets: list[Node], result: Uses) -> str:
     lines = _heading(targets)
     lines += _section("Used directly by", [row(link) for link in links if link.depth == 1])
     lines += _section("Used indirectly by", [row(link) for link in links if link.depth > 1])
-    lines += _section("Tests that reach it", [row(link) for link in result.tests])
-    if not links and not result.tests:
-        lines += ["", "No uses found."]
+    if not links:
+        lines += ["", "No uses found outside tests." if result.tests else "No uses found."]
+    if show_tests:
+        lines += _section("Tests that reach it", [row(link) for link in result.tests])
+    elif result.tests:
+        count = _plural(len(result.tests), "place")
+        hint = f'ask "which tests cover {targets[0].qualified_name}?" to list them'
+        lines += ["", f"Tests: reached from {count} in test files ({hint})"]
+    if not result.tests:
+        lines += ["", "Tests: not reached from any test file"]
     lines += _untraced("Calls with this name that could not be traced", result.possible, queries)
     lines += ["", "Uses through fixtures, plugins or getattr() may be missing."]
     return "\n".join(lines)
@@ -129,6 +136,10 @@ def path(queries: CodeQueries, start: list[Node], end: list[Node]) -> str:
             f"(line {step.line}{note}; {_place(step.node)})"
         )
     return "\n".join(lines)
+
+
+def location(targets: list[Node]) -> str:
+    return "\n".join(_heading(targets))
 
 
 def search(queries: CodeQueries, matches: list[Match]) -> str:

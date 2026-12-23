@@ -30,6 +30,10 @@ class NameNotFound(Exception):
     """A name matches nothing, or several unrelated things."""
 
 
+class AmbiguousName(NameNotFound):
+    """A name matches several unrelated things."""
+
+
 @dataclass(frozen=True)
 class Link:
     """One step from a piece of code to something related to it."""
@@ -112,6 +116,7 @@ class CodeQueries:
         self.project = project
         self.nodes = {node.id: node for node in graph.nodes()}
         self.files = graph.files()
+        self._lines: dict[str, list[str]] = {}  # source of the files read so far
         self._out: dict[str, list[Edge]] = defaultdict(list)
         self._in: dict[str, list[Edge]] = defaultdict(list)
         self._children: dict[str, list[str]] = defaultdict(list)
@@ -141,6 +146,10 @@ class CodeQueries:
         if node.kind in ("module", "external"):
             return node.qualified_name
         return f"{self.nodes[node.file].qualified_name}.{node.qualified_name}"
+
+    @cached_property
+    def names(self) -> frozenset[str]:
+        return frozenset(node.name for node in self.nodes.values() if node.kind != "external")
 
     def is_test(self, node: Node) -> bool:
         return node.file is not None and in_test_file(node.file)
@@ -175,7 +184,9 @@ class CodeQueries:
             if groups:
                 listing = "\n".join(f"  {key}" for key in sorted(groups)[:20])
                 more = f"\n  and {len(groups) - 20} more" if len(groups) > 20 else ""
-                raise NameNotFound(f"{name!r} matches several things. Use one of:\n{listing}{more}")
+                raise AmbiguousName(
+                    f"{name!r} matches several things. Use one of:\n{listing}{more}"
+                )
         known = {node.name: node for node in candidates} | {
             node.qualified_name: node for node in candidates
         }
@@ -187,7 +198,7 @@ class CodeQueries:
     def _without_numbers(node_id: str) -> str:
         return re.sub(r"#\d+", "", node_id)
 
-    def search(self, text: str, limit: int = 10) -> list[Match]:
+    def search(self, text: str, limit: int = 10, *, with_tests: bool = True) -> list[Match]:
         """Rank code by how well names, signatures, docstrings and bodies match free text."""
         wanted = {word for word in words(text) if word not in _STOP_STEMS}
         mentioned = set(re.findall(r"\w+", text))
@@ -196,6 +207,8 @@ class CodeQueries:
         matches = []
         for node_id, weights in fields.items():
             node = self.nodes[node_id]
+            if not with_tests and self.is_test(node):
+                continue
             hits = wanted & weights.keys()
             score = sum(
                 weights[word] * math.log(1 + len(fields) / frequency[word]) for word in hits
@@ -220,15 +233,10 @@ class CodeQueries:
         """Return the weight of each word for each node, and how many nodes have each word."""
         fields: dict[str, dict[str, float]] = {}
         frequency: Counter[str] = Counter()
-        sources: dict[str, list[str]] = {}
         for node in self.nodes.values():
             if node.kind == "external":
                 continue
-            body = ""
-            if node.kind in ("function", "method"):
-                if node.file not in sources:
-                    sources[node.file] = self._read(node.file)
-                body = "\n".join(sources[node.file][node.start_line - 1 : node.end_line])
+            body = self.source(node) if node.kind in ("function", "method") else ""
             weights: dict[str, float] = {}
             for weight, content in (
                 (0.5, body),
@@ -242,12 +250,15 @@ class CodeQueries:
             frequency.update(weights.keys())
         return fields, frequency
 
-    def _read(self, path: str) -> list[str]:
-        try:
-            text = self.project.read_bytes(path).decode("utf-8", "replace")
-        except (OSError, ProjectError):
-            return []
-        return re.split(r"\r\n|\r|\n", text)
+    def source(self, node: Node) -> str:
+        """The source of a piece of code, or "" if its file cannot be read."""
+        if node.file not in self._lines:
+            try:
+                text = self.project.read_bytes(node.file).decode("utf-8", "replace")
+            except (OSError, ProjectError):
+                text = ""
+            self._lines[node.file] = re.split(r"\r\n|\r|\n", text)
+        return "\n".join(self._lines[node.file][node.start_line - 1 : node.end_line])
 
     # Following links
 

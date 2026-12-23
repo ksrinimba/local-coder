@@ -1,0 +1,264 @@
+# Questions and what they should be read as, for the project in test_intent.py.
+#   uses NAME | calls NAME | path FROM TO | search | overview | model | unknown (a name to correct)
+# "dev" and "casual" questions were used while writing the rules. "casual" was worded by a local
+# model and the labels corrected by hand.
+
+[dev]
+uses clip | who calls clip?
+uses clip | who uses clip
+uses clip | what calls `clip()`?
+uses clip | where is clip used?
+uses clip | Which functions call the clip function?
+uses clip | what might break if I change clip?
+uses clip | what is clip used by
+uses clip | is clip still used anywhere?
+uses clip | list all callers of clip
+uses Cart.pay | show me the usages of Cart.pay
+uses Cart.pay | which tests cover Cart.pay?
+uses Cart.pay | can I safely delete Cart.pay?
+uses Session | what depends on Session?
+uses Session | who imports the Session class
+uses shop/store.py | what depends on shop/store.py?
+uses search | who calls search?
+uses path | where is path called from?
+uses clip | clip callers
+calls clip | what does clip call?
+calls Cart.pay | what does Cart.pay use?
+calls Cart.pay | which functions does Cart.pay call
+calls load_config | what is called by load_config?
+calls load_config | what are the dependencies of load_config?
+calls load_config | what does load_config depend on?
+calls main | list everything main calls
+calls search | what does the search function call?
+path main clip | how does main reach clip?
+path main clip | how do we get from main to clip?
+path main clip | call path from main to clip
+path main save_order | does main ever call save_order?
+path main save_order | how is save_order reached from main?
+path Cart.pay save_order | how does Cart.pay end up calling save_order?
+overview | give me an overview
+overview | overview of this project please
+overview | how is this project structured?
+overview | what are the entry points?
+overview | which libraries does this project use?
+overview | are there any import cycles?
+overview | what does the codebase look like?
+search | where are discounts applied?
+search | where is clip defined?
+search | find the code that sends emails
+search | which function parses the config file?
+search | where do we handle retries?
+search | search for password hashing
+model | why does clip exist?
+model | what does clip do?
+model | how does Cart.pay work?
+model | explain Session
+model | should I use clip or trim here?
+model | who calls clip and why?
+model | what does Cart.pay return?
+model | is there a bug in load_config?
+model | how can I make search faster?
+model | what is the difference between Cart and Session?
+model | where should I add a new payment method?
+model | what happens when load_config gets a missing file?
+model | who wrote this?
+model | is this project any good?
+model | what calls does it make to the network?
+model | how does the main menu get to the path screen?
+model | who uses it?
+model | what does the user call this?
+model | write a test for Cart.pay
+unknown | who calls Crat.pay?
+unknown | what does load_confg call?
+unknown | who calls refund?
+
+[held]
+uses clip | anything using clip these days?
+uses clip | does anything call clip?
+uses clip | If I rename clip, what else do I have to touch?
+uses clip | is anything going to fall over if I touch clip
+uses clip | I'm about to rewrite clip, who will notice?
+uses clip | is clip dead code?
+uses Cart.pay | what would removing Cart.pay affect?
+uses Cart.pay | Is Cart.pay tested?
+uses Cart.pay | who relies on Cart.pay
+uses Session | find references to Session
+uses Session | Which classes inherit from Session?
+uses load_config | where do we call load_config?
+uses load_config | what's the impact of changing load_config
+uses save_order | who's calling save_order
+uses report | who uses report?
+uses MAX_ROWS | where does MAX_ROWS get used
+calls clip | what functions are used inside clip
+calls Cart.pay | what other code does Cart.pay rely on
+calls Cart.pay | everything that Cart.pay touches
+calls Cart.pay | show the calls made by Cart.pay
+calls main | what gets called when main runs?
+calls main | what does main() invoke?
+calls load_config | load_config's dependencies
+calls save_order | who does save_order call
+calls Session | what does Session import or use?
+path main clip | is clip reachable from main?
+path main clip | trace main to clip
+path main clip | what's the route between main and clip?
+path main Cart.pay | how does control flow from main into Cart.pay
+path Cart.pay clip | can Cart.pay reach clip?
+path Cart.pay clip | what is between Cart.pay and clip in the call graph?
+path main load_config | show me how main gets to load_config
+overview | what's in this repo?
+overview | I'm new here, where do I start?
+overview | summarise the architecture
+overview | what are the main modules?
+overview | what third-party packages are needed?
+overview | how do I run this thing? what's the main script?
+search | where does the tax calculation live?
+search | show me the code for loading settings
+search | in which file are the database tables created
+search | which class represents an order?
+search | anything here that deals with time zones?
+search | look for where we limit the number of rows
+model | what is clip for?
+model | walk me through Cart.pay step by step
+model | what arguments does load_config take and what do they mean?
+model | how do I call clip?
+model | when would you use Session instead of Cart?
+model | who should call save_order?
+model | does Cart.pay handle negative amounts?
+model | what calls clip, and is it safe to make it async?
+model | is clip slow?
+model | what breaks when clip gets an empty string?
+model | how is the path worked out for saved files?
+model | does search use the path or the name?
+model | can you add logging to main
+model | what would be a better name for clip?
+model | how does load_config decide which file to read?
+model | what does Session save and where does it save it?
+model | tell me a joke
+model | how many lines does clip keep?
+model | is Cart.pay thread safe?
+model | what uses the most memory?
+unknown | what uses load_settings?
+unknown | how does main reach Cart.checkout?
+
+[casual]
+uses clip | Who calls clip and what would break if clip changed?
+uses clip | Find all the code that calls clip and tell me what might fail if clip gets altered.
+uses clip | Can you check who uses clip and what could go sideways if clip changes.
+uses clip | wats calling clip around here? any of it fragile if clip changes?
+uses clip | yo gimme the callers of clip and what could blow up if clip changes
+uses clip | Show me where clip is used and what could break if clip changed
+uses clip | Which devs use clip and what happens if clip gets tweaked
+uses clip | I need the list of places that call clip and what could crumble if clip changes
+uses clip | Where does the project call clip and what should I avoid changing about clip
+uses clip | Who else calls clip and what could possibly go wrong if clip changes
+uses clip | What references call clip and what would break if clip was edited
+uses clip | Tell me who uses clip and what could explode if clip changed
+uses clip | Give me all the functions that call clip and what might break if clip changes
+uses clip | Search the codebase for every use of clip and say what could crash if clip changes
+uses Cart.pay | quick what code calls Cart.pay
+uses Cart.pay | hey can you show me the other spots that call Cart.pay
+uses Cart.pay | which tests cover Cart.pay
+uses Cart.pay | yo find all the places that use Cart.pay
+uses Cart.pay | what test files exercise the Cart.pay method
+uses Cart.pay | wanna know which other code uses Cart.pay
+uses Cart.pay | gimme the list of code that calls Cart.pay and the tests that cover it
+uses Cart.pay | does this repo have tests for Cart.pay
+uses Cart.pay | safe to swap out Cart.pay or are there other code paths calling it
+uses Cart.pay | heck what references point to Cart.pay
+uses Cart.pay | tell me what calls Cart.pay and whether its tests exist
+uses Session | who uses Session
+uses Session | hey what depends on Session anyway
+uses Session | can you tell me who has Session in their codebase
+uses Session | I am trying to figure out who uses Session around here
+uses Session | who is on the Session train?
+model | what is gotta be true for something to depend on Session
+uses Session | yo show me who is using Session
+uses Session | is anyone else importing Session or what pulls it in
+uses Session | how do I know which modules use Session
+uses Session | does this project have anyone using Session or is it just dead code
+uses Session | tell me the consumers of Session please
+model | what is the deal with Session and who is depending on it
+uses Session | who is using Session over there
+uses Session | lowkey who uses Session and what stacks on it
+calls load_config | Which other functions does load_config itself call or depend on?
+calls load_config | What other functions does load_config itself call or depend on?
+calls load_config | Can you tell me which other functions load_config itself calls or depends on?
+calls load_config | hey load_config, which other functions does it call or depend on?
+calls load_config | load_config probably calls some helpers, which other functions does it depend on?
+calls load_config | Which other functions does load_config itself call or lean on?
+calls load_config | what other functions does load_config call or depend on besides itself?
+calls load_config | load_config: which other functions does it call or depend on?
+calls load_config | I wanna know which other functions load_config itself calls or depends on.
+calls load_config | Which other functions does load_config itself call or depend on, for real?
+calls load_config | load_config calls out to what other functions and what does it depend on?
+calls load_config | kinda confused, which other functions does load_config itself call or depend on?
+calls load_config | load_config, what other functions does it call or depend on?
+calls Cart.pay | what does Cart.pay call internally when it runs
+model | Can you tell me what goes on inside Cart.pay behind the scenes?
+model | How does Cart.pay do its thing under the hood?
+calls Cart.pay | What does Cart.pay hit up for processing payments?
+calls Cart.pay | Tell me what Cart.pay uses under the hood
+calls Cart.pay | What does Cart.pay fire off internally?
+model | Where does Cart.pay get its answer from when it pays?
+calls Cart.pay | What does Cart.pay wrap or invoke inside itself?
+calls Cart.pay | What is the actual call that Cart.pay makes when it pays?
+calls Cart.pay | What does Cart.pay secretly use to complete the payment?
+model | What's the inner stuff Cart.pay does when it pays?
+calls Cart.pay | What does Cart.pay rely on internally to pay?
+model | How does Cart.pay handle the payment step by step?
+calls Cart.pay | What does Cart.pay call on itself or its dependencies when it pays?
+path Cart.pay save_order | How does Cart.pay end up calling save_order?
+path Cart.pay save_order | Does Cart.pay actually end up calling save_order?
+path Cart.pay save_order | Can you walk me through how Cart.pay ends up calling save_order?
+path Cart.pay save_order | I need to know how Cart.pay ends up calling save_order.
+path Cart.pay save_order | So how does Cart.pay end up hitting save_order, dude?
+path Cart.pay save_order | What the heck is going on with Cart.pay that makes it end up calling save_order?
+path Cart.pay save_order | How does the pay part inside Cart end up make save_order run?
+path Cart.pay save_order | Where in Cart.pay does save_order get called?
+path Cart.pay save_order | How does Cart.pay finally end up calling save_order?
+path Cart.pay save_order | I am curious how Cart.pay ends up calling save_order, no idea why this matters.
+path Cart.pay save_order | How does Cart.pay end up calling save_order for real?
+path Cart.pay save_order | How does Cart.pay end up actually call save_order?
+path Cart.pay save_order | Can you tell me how Cart.pay ends up ends up calling save_order?
+path Cart.pay save_order | How does Cart.pay end up hitting save_order?
+overview | Give me the big picture of this Python project, its structure, entry points, main modules and libraries used.
+search | where in the codebase do they clean up discount codes before the checkout math starts
+model | how does the app decide which old password to keep when someone changes it
+search | what part retries the upload when the connection drops
+search | I need to know where it logs why something failed without looking at the logging setup itself
+search | which file handles sending the email and deciding whether it should be retried
+search | where do they turn user birthdays into dates for the reminder email
+search | gimme the spot that checks if a promo code is real before the price changes
+search | can you show me where the password reset link gets made and set to expire
+search | what code section totals the cart and applies any discount
+search | where do they pause between failed attempts on the payment call
+model | how does it pick the from address when the sender info is empty
+search | which part formats dates for the receipt so the month comes out right
+search | wanna find where bad email addresses get filtered out before sending
+model | why does clip use a global instead of passing it around all the time
+model | Can you explain in plain words what Cart.pay does when the cart total is zero
+model | Is there actually a bug in Session when the token refresh fails silently
+model | How would main be better if we wanted to test it without importing the whole app
+model | What the difference between clip and load_config anyway
+model | wait is this why the cache key is built like that
+model | help me understand how load_config merges defaults without clobbering user values
+model | does clip treat empty strings as falsy or only None
+model | what is Cart.pay doing when the amount is negative and why did we write it this way
+model | can you make main less messy or should we just inline the whole thing
+model | I am confused why Session keeps tokens in a module level dict instead of a class
+model | how do we fix the race condition in clip before the next release
+model | what does this helper really do when it gets called with main and Session together
+model | is Cart.pay broken for multi currency or is that just how it was coded
+model | who calls clip and is that really the best place to touch it
+model | can you tell me who calls Cart.pay and what the hell you would do instead
+model | how does Session get called and does anyone actually need it
+model | who called clip back in the day and honestly was it worth it
+model | who's calling Cart.pay and what the heck should we do about it
+model | who calls Session in production and is this just tech debt showing off
+model | tell me who calls clip and how would you explain that mess to a junior
+model | who's using Cart.pay and do we really need that payment step at all
+model | who calls Session and when should this pattern finally get retired
+model | who calls clip anymore and what's your hot take on that
+model | who calls Session and what's the most sane way to clean this up
+model | who's calling clip and how do we stop pretending it's fine
+model | who calls Cart.pay and do we want this logic hanging around at all

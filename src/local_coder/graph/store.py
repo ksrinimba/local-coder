@@ -2,14 +2,14 @@
 
 import hashlib
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Literal
 
 # Increase when the tables or the indexer's output change. Older graphs are then rebuilt.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -35,6 +35,10 @@ CREATE TABLE raw_imports (
     name TEXT, line INTEGER NOT NULL, typing_only INTEGER NOT NULL
 );
 CREATE INDEX raw_imports_file ON raw_imports (file);
+-- Embeddings, keyed by a hash of the model and text, so they can never be out of date.
+CREATE TABLE vectors (
+    category TEXT NOT NULL, key TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (category, key)
+);
 """
 
 NodeKind = Literal["module", "class", "function", "method", "constant", "external"]
@@ -201,6 +205,10 @@ class CodeGraph:
         row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row[0] if row else None
 
+    def vectors(self, category: str) -> dict[str, bytes]:
+        rows = self._db.execute("SELECT key, vector FROM vectors WHERE category = ?", (category,))
+        return dict(rows.fetchall())
+
     # Writing
 
     def set_meta(self, key: str, value: str) -> None:
@@ -254,6 +262,18 @@ class CodeGraph:
         marks = ", ".join("?" for _ in DERIVED_KINDS)
         self._db.execute(f"DELETE FROM edges WHERE kind IN ({marks})", DERIVED_KINDS)
         self.add_edges(edges)
+
+    def add_vectors(self, category: str, vectors: Mapping[str, bytes]) -> None:
+        rows = [(category, key, vector) for key, vector in vectors.items()]
+        with self.transaction():
+            self._db.executemany("INSERT OR REPLACE INTO vectors VALUES (?, ?, ?)", rows)
+
+    def remove_vectors(self, category: str, keys: Iterable[str]) -> None:
+        with self.transaction():
+            self._db.executemany(
+                "DELETE FROM vectors WHERE category = ? AND key = ?",
+                [(category, key) for key in keys],
+            )
 
     def rename_module(self, path: str, name: str, qualified_name: str) -> None:
         self._db.execute(

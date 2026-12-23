@@ -153,3 +153,40 @@ def test_choose_retries_with_the_problem_then_gives_up():
 
     with pytest.raises(StructuredOutputError):
         FakeModelClient(["not json", '{"picks": ["a", "a", "b"]}']).choose(MESSAGES, SCHEMA, 50)
+
+
+def embedding_client(reply, loaded=("embed",)):
+    sent = []
+
+    def handle(request):
+        if request.url.path == "/api/v1/models":
+            instances = [{"id": name, "config": {}} for name in loaded]
+            models = [{"type": "embedding", "key": "embed", "loaded_instances": instances}]
+            return httpx.Response(200, json={"models": models})
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=reply)
+
+    client = ModelClient(Config(), transport=httpx.MockTransport(handle))
+    client.sent = sent
+    return client
+
+
+def test_embed_returns_vectors_in_order():
+    reply = {"data": [{"index": 1, "embedding": [2.0]}, {"index": 0, "embedding": [1.0]}]}
+    client = embedding_client(reply, loaded=["embed:2"])
+    assert client.embed("embed", ["a", "b"]) == [[1.0], [2.0]]
+    assert client.sent == [{"model": "embed:2", "input": ["a", "b"]}]
+
+
+def test_embed_needs_the_configured_model_to_be_loaded():
+    # LM Studio would otherwise answer with another embedding model.
+    for client, name in ((embedding_client({}, loaded=[]), "embed"), (embedding_client({}), "x")):
+        with pytest.raises(ModelNotReady, match="understand.intent_model"):
+            client.embed(name, ["a"])
+        assert client.sent == []
+
+
+@pytest.mark.parametrize("reply", [{"error": "bad"}, {"data": []}, [], {"data": [{"index": 0}]}])
+def test_embed_reports_bad_replies(reply):
+    with pytest.raises(ModelError, match="could not embed"):
+        embedding_client(reply).embed("embed", ["a"])

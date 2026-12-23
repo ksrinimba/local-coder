@@ -53,6 +53,9 @@ def test_context_tokens_and_url_are_normalised(tmp_path):
         ("[server]\nbase_url = 'localhost:1234/v1'", "server.base_url"),
         ("[server]\nbase_url = 'http://localhost:port/v1'", "server.base_url"),
         ("[understand]\nallow_model_lookup = 1", "understand.allow_model_lookup"),
+        ("[understand]\nconfirm_match = 'always'", "understand.confirm_match"),
+        ("[understand]\nshow_tests = 'no'", "understand.show_tests"),
+        ("[understand]\nintent_model = false", "understand.intent_model"),
     ],
 )
 def test_errors_name_the_setting(tmp_path, text, setting):

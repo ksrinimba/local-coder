@@ -37,6 +37,14 @@ context_tokens = "auto"
 max_graph_depth = 2
 # Let the model request extra code once for free-text questions.
 allow_model_lookup = true
+# Show how a typed question (--ask) was understood, and wait for a yes before answering it.
+confirm_match = true
+# Embedding model that suggests how to read unusual questions and improves --search.
+# It must be loaded in LM Studio. "" turns this off.
+intent_model = "text-embedding-nomic-embed-text-v1.5"
+# List tests in answers about who uses something, and in --search. If false, only their number is
+# shown. Questions about tests, such as "which tests cover clip?", always list them.
+show_tests = false
 """
 
 
@@ -62,6 +70,9 @@ class ModelConfig:
 class UnderstandConfig:
     max_graph_depth: int = 2
     allow_model_lookup: bool = True
+    confirm_match: bool = True
+    intent_model: str = "text-embedding-nomic-embed-text-v1.5"
+    show_tests: bool = False
 
 
 @dataclass(frozen=True)
@@ -139,6 +150,9 @@ VALIDATORS = {
     "model.context_tokens": _context_tokens,
     "understand.max_graph_depth": _positive_int,
     "understand.allow_model_lookup": _boolean,
+    "understand.confirm_match": _boolean,
+    "understand.intent_model": _name,
+    "understand.show_tests": _boolean,
 }
 
 

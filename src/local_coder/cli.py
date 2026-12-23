@@ -8,15 +8,25 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from local_coder import __version__, report
-from local_coder.config import DEFAULT_CONFIG_PATH, Config, ConfigError, create_if_missing, load
+from local_coder import __version__, meaning, report
+from local_coder.config import (
+    DEFAULT_CONFIG_PATH,
+    Config,
+    ConfigError,
+    UnderstandConfig,
+    create_if_missing,
+    load,
+)
 from local_coder.graph.indexer import refresh
 from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, graph_path
+from local_coder.intent import Reading, asks_about_tests, match_rules, needs_model
+from local_coder.meaning import Embedder
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
 from local_coder.project import Project, ProjectError
 
 GRAPH_DIR = DEFAULT_CONFIG_PATH.parent / "graphs"
+NEEDS_MODEL = "It needs the model, and explanations by the model are not built yet."
 
 FLAG_SETTINGS = {
     "base_url": "server.base_url",
@@ -47,11 +57,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CONFIG_PATH,
         help="config file (default: %(default)s)",
     )
-    group = parser.add_argument_group("questions answered without a model")
+    group = parser.add_argument_group("questions about a project")
     group.add_argument(
         "--project", type=Path, default=Path("."), help="project folder (default: current)"
     )
     question = group.add_mutually_exclusive_group()
+    question.add_argument("--ask", metavar="QUESTION", help="ask in your own words")
     question.add_argument("--overview", action="store_true", help="entry points and structure")
     question.add_argument("--uses", metavar="NAME", help="who uses it, and what might break?")
     question.add_argument("--calls", metavar="NAME", help="what does it call and use?")
@@ -114,10 +125,10 @@ def _counts(items: Sequence[str]) -> str:
     return ", ".join(f"{count:,} {name}" for name, count in Counter(items).most_common()) or "none"
 
 
-def _show_progress(stage: str, done: int, total: int) -> None:
+def _show_progress(stage: str, done: int, total: int, unit: str = "files") -> None:
     if sys.stderr.isatty():
         end = "\n" if done == total else ""
-        print(f"\r{stage} {done:,}/{total:,} files", end=end, file=sys.stderr, flush=True)
+        print(f"\r{stage} {done:,}/{total:,} {unit}", end=end, file=sys.stderr, flush=True)
 
 
 def index(folder: Path) -> int:
@@ -153,40 +164,124 @@ def index(folder: Path) -> int:
     return 0
 
 
-def ask(args: argparse.Namespace, depth: int) -> int:
+def answer(args: argparse.Namespace, config: Config) -> int:
     """Refresh the graph, then answer one question from it."""
     try:
         project = Project(args.project)
-        with CodeGraph(graph_path(GRAPH_DIR, project.root)) as graph:
-            result = refresh(project, graph, _show_progress)
-            queries = CodeQueries(graph, project)
+        graph = CodeGraph(graph_path(GRAPH_DIR, project.root))
     except (ProjectError, OSError, sqlite3.Error) as exc:
         print(f"Could not index {args.project}: {exc}", file=sys.stderr)
         return 1
-    if result.failed_lookups or result.unparsed:
-        print(
-            f"Note: {len(result.unparsed)} files could not be parsed and {result.failed_lookups} "
-            "names could not be looked up, so answers may be incomplete.\n",
-            file=sys.stderr,
-        )
-    try:
-        if args.overview:
-            print(report.overview(queries.overview()))
-        elif args.uses:
-            target = queries.find(args.uses)
-            print(report.uses(queries, target, queries.uses(target, depth)))
-        elif args.calls:
-            target = queries.find(args.calls)
-            print(report.calls(queries, target, queries.calls(target, depth)))
-        elif args.path:
-            start, end = (queries.find(name) for name in args.path)
-            print(report.path(queries, start, end))
-        else:
-            print(report.search(queries, queries.search(args.search)))
-    except NameNotFound as exc:
-        print(exc, file=sys.stderr)
-        return 1
+    with graph, ModelClient(config) as client:
+        try:
+            result = refresh(project, graph, _show_progress)
+            queries = CodeQueries(graph, project)
+        except (ProjectError, OSError, sqlite3.Error) as exc:
+            print(f"Could not index {args.project}: {exc}", file=sys.stderr)
+            return 1
+        if result.failed_lookups or result.unparsed:
+            print(
+                f"Note: {len(result.unparsed)} files could not be parsed and "
+                f"{result.failed_lookups} names could not be looked up, so answers may be "
+                "incomplete.\n",
+                file=sys.stderr,
+            )
+        model = config.understand.intent_model
+        embedder = Embedder(client, model, graph, _show_progress) if model else None
+        try:
+            reading = (
+                read_question(args.ask, queries, embedder, config.understand.confirm_match)
+                if args.ask
+                else _reading_from_flags(args, queries)
+            )
+            if reading is None:
+                return 1
+            print(_result(reading, queries, embedder, config.understand))
+        except NameNotFound as exc:
+            print(exc, file=sys.stderr)
+            return 1
     return 0
+
+
+def _reading_from_flags(args: argparse.Namespace, queries: CodeQueries) -> Reading:
+    if args.overview:
+        return Reading("overview", "")
+    if args.search:
+        return Reading("search", args.search)
+    intent, names = next(
+        (intent, names)
+        for intent, names in (
+            ("uses", [args.uses]),
+            ("calls", [args.calls]),
+            ("path", args.path or [None]),
+        )
+        if names[0]
+    )
+    return Reading(intent, "", tuple(tuple(queries.find(name)) for name in names))
+
+
+def _result(
+    reading: Reading, queries: CodeQueries, embedder: Embedder | None, settings: UnderstandConfig
+) -> str:
+    targets = [list(group) for group in reading.targets]
+    depth = settings.max_graph_depth
+    tests = settings.show_tests or asks_about_tests(reading.text)
+    if reading.intent == "overview":
+        return report.overview(queries.overview())
+    if reading.intent == "uses":
+        return report.uses(queries, targets[0], queries.uses(targets[0], depth), tests)
+    if reading.intent == "calls":
+        return report.calls(queries, targets[0], queries.calls(targets[0], depth))
+    if reading.intent == "path":
+        return report.path(queries, *targets)
+    if targets:
+        return report.location(targets[0])
+    if embedder:
+        try:
+            matches = meaning.search(reading.text, queries, embedder, with_tests=tests)
+            return report.search(queries, matches)
+        except ModelError as exc:
+            print(f"Note: searching by words only. {exc}\n", file=sys.stderr)
+    return report.search(queries, queries.search(reading.text, with_tests=tests))
+
+
+def read_question(
+    text: str, queries: CodeQueries, embedder: Embedder | None, confirm: bool
+) -> Reading | None:
+    """Work out what a typed question asks. None if it was not matched or not confirmed."""
+    reading = match_rules(text, queries)
+    if reading and not confirm:
+        print(f"{reading.question(queries)}\n")
+        return reading
+    readings = [reading] if reading else []
+    if not reading and embedder and text.strip() and not needs_model(text):
+        try:
+            readings = meaning.suggest(text, queries, embedder)
+        except ModelError as exc:
+            print(f"Note: only checked for known wordings. {exc}\n", file=sys.stderr)
+    if not readings:
+        print(f"The code graph alone cannot answer this question.\n{NEEDS_MODEL}")
+        return None
+
+    options = [item.question(queries) for item in readings]
+    print("Is this your question?" if reading else "Did you mean one of these?")
+    for number, option in enumerate(options, 1):
+        print(f"  {number}  {option}")
+    print("  m  No, ask the model instead")
+    if not sys.stdin.isatty():
+        if reading:
+            print()
+            return reading
+        print("\nThere is no terminal to choose in. Ask again using one of the wordings above.")
+        return None
+    while True:
+        choice = input("Choose [1]: ").strip().lower() or "1"
+        if choice == "m":
+            print(f"\n{NEEDS_MODEL}")
+            return None
+        if choice in map(str, range(1, len(options) + 1)):
+            print()
+            return readings[int(choice) - 1]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -208,8 +303,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Config   {'created' if created else 'ok     '} {path}")
     if args.index:
         return index(args.index)
-    if args.overview or args.uses or args.calls or args.path or args.search:
-        return ask(args, config.understand.max_graph_depth)
+    if args.ask or args.overview or args.uses or args.calls or args.path or args.search:
+        try:
+            return answer(args, config)
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return 130
     if not args.check:
         print("The interview is not built yet. See --help for what works.")
         return 0

@@ -58,6 +58,8 @@ src/local_coder/
     usages.py     ast + jedi -> calls, inheritance, references
     derived.py    overrides and tests, worked out from other edges
     queries.py    uses, calls, paths, overview, text search
+  intent.py       typed question -> graph query, using rules
+  meaning.py      embeddings: suggested readings, and search by meaning
   report.py       query results as plain text
   context.py      token budget and prompt assembly
   workflows/understand.py
@@ -98,6 +100,9 @@ context_tokens = "auto"      # read from LM Studio, or set a number
 [understand]
 max_graph_depth = 2
 allow_model_lookup = true    # one extra lookup round for free-text questions
+confirm_match = true         # confirm how a typed question was understood
+intent_model = "text-embedding-nomic-embed-text-v1.5"   # "" turns embeddings off
+show_tests = false           # list tests in answers, or only count them
 ```
 
 - Precedence: command-line flags, then the config file, then built-in defaults.
@@ -121,7 +126,7 @@ class ModelClient:
 - **Context size:** with `"auto"`, read the loaded context length from `/api/v1/models`, which also
   lists models that are not loaded. If it is unavailable, use 8,192 and say so.
 - **Wrong model:** LM Studio silently answers with whichever model is loaded when the requested name
-  is unknown. Confirm the configured model is loaded before every request.
+  is unknown, for chat and for embeddings. Confirm the configured model is loaded before every request.
 - **Errors:** LM Studio can report errors inside an HTTP 200 reply. Check the body, not just the
   status. `base_url` must end in `/v1`.
 - **Loading:** never load or unload models without asking.
@@ -167,6 +172,7 @@ nodes        id, kind, name, qualified_name, file, start_line, end_line, signatu
 edges        source_id, target_id, target_name, kind, line, confidence
 raw_imports  file, source_id, level, module, name, line, typing_only
 meta         key, value
+vectors      category, key (hash of model and text), vector
 ```
 
 Node ids are text, such as `src/app.py::Server.start`, so they stay valid when a file is
@@ -224,6 +230,8 @@ objects). Results and prompts show confidence and never present the graph as com
 | `path(a, b)` | `--path FROM TO` | How does A reach B? |
 | `search(text)` | `--search TEXT` | Free-text questions |
 
+`--ask QUESTION` picks one of these from a typed question, see below.
+
 The graph is loaded into memory for each question, which takes a few hundredths of a second.
 Queries handle cycles, and `uses` and `calls` stop at `max_graph_depth`.
 
@@ -232,10 +240,51 @@ Queries handle cycles, and `uses` and `calls` stop at `max_graph_depth`.
   through the inherited method. Both are followed and marked "possibly".
 - **Paths** prefer certain calls, then uncertain ones, then functions passed along as callbacks.
 - **Import cycles** ignore imports under `if TYPE_CHECKING:` or inside functions.
+- **Tests** that reach something are only counted, unless `show_tests` is true or the question is
+  about tests ("which tests cover clip?"). `search` leaves tests out under the same rule.
 - **Untraced calls** with a matching name are listed separately, never mixed with known uses.
-- **Search** scores words from names, signatures, docstrings and bodies, splitting identifiers and
-  ignoring word endings. On 30 questions about four codebases, the right code was in the top 10 for
-  22, one link away for 3 and missed for 5. The misses use different words from the code.
+- **Search by meaning** compares the embedding of the text with that of each function, class and
+  constant. Code named in the text comes first. Vectors are stored in the graph database, so only
+  changed code is embedded again. The first search took about 30 seconds for pytest (2,754 items,
+  16 MB), and under 2 seconds for small projects.
+- **Search by words** is used when the embedding model is not available. It scores words from names,
+  signatures, docstrings and bodies, splitting identifiers and ignoring word endings.
+- On 30 questions about four codebases, the right code was in the top 10 for 27 by meaning and 22 by
+  words.
+
+## Typed questions
+
+`--ask` turns a typed question into a graph query, or says that it needs the model. The interview
+will use the same code.
+
+1. **Needs the model:** wording that asks for a reason, an opinion or a change ("why", "should",
+   "explain") goes to the model without a suggestion.
+2. **Rules:** patterns that must cover the whole question, with names that exist in the project. Two
+   questions at once are fine only if they have the same answer. With `confirm_match`, the question is
+   shown and confirmed first.
+3. **Embeddings:** if no rule fits, names are replaced by `NAME` and the wording is compared with
+   examples of each kind of question. The two closest are offered, along with "ask the model".
+   Nothing is offered if the closest example is one that needs the model.
+4. **Otherwise** it needs the model. Until step 5, `--ask` only says so.
+
+A misspelt or ambiguous name is reported with alternatives. Embeddings never decide alone, because
+they are weak on direction ("who calls X" and "what does X call"). An everyday word that is also a
+name can mislead them: in "how does the agent ask before...", "ask" is taken for `MiniAgent.ask`. Without a terminal, a rule match is
+answered and a suggestion is only printed. If the embedding model is not loaded, step 3 is skipped
+with a note.
+
+**Measured:** 88 questions worded by a local model after the rules were frozen, about one small
+project. The graph can answer 70 and 18 need the model.
+
+| 70 answerable questions | Count |
+|---|---|
+| Matched by a rule | 13 |
+| Misread by a rule, as a search | 3 |
+| Right reading offered (first place for 48) | 52 |
+| Sent to the model unnecessarily | 2 |
+
+Of the 18 that need the model, 14 went straight to it and 4 got a suggestion first. The questions in
+`tests/intent_questions.txt` check that rules never misread a known question.
 
 ## Understand workflow
 
@@ -281,7 +330,7 @@ Development: `pytest`, `ruff`. Python 3.11+ must be installed first; only 3.9.6 
 1. Package skeleton, config and `ModelClient`, with a `local-coder --check` command.
 2. File discovery, path sandbox, graph store and `ast` indexing (nodes, `contains`, `imports`).
 3. `jedi` resolution (`calls`, `inherits`, `references`, `tests`) and refreshing.
-4. Graph queries, usable from command-line flags without a model.
+4. Graph queries, usable from command-line flags without a model. Typed questions with `--ask`.
 5. Context budget, prompt assembly and the Understand workflow.
 6. Interview, sessions and resume.
 

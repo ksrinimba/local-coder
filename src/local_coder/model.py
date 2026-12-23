@@ -2,6 +2,7 @@
 
 LM Studio behaviours this module guards against (observed on a real server):
 - A request naming an unknown model is silently answered by whichever model is loaded.
+- The same goes for embedding models.
 - Unknown endpoints and failed requests can return HTTP 200 with an `error` body.
 - Reasoning tokens count toward max_tokens, so an answer can come back empty.
 """
@@ -104,6 +105,10 @@ class BaseModelClient:
     def _stream(
         self, messages: Sequence[Message], max_tokens: int, schema: dict[str, Any] | None
     ) -> Iterator[Chunk]:
+        raise NotImplementedError
+
+    def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]:
+        """Return a vector for each text, using an embedding model that is already loaded."""
         raise NotImplementedError
 
     def chat(
@@ -211,7 +216,7 @@ class ModelClient(BaseModelClient):
     def list_models(self) -> list[ModelInfo]:
         """List language models, using LM Studio's own API for load state and context size."""
         try:
-            data = self._get(self.base_url.removesuffix("/v1") + "/api/v1/models")
+            data = self._native_models()
             return self._parse_native(data)
         except ServerUnavailable:
             raise
@@ -222,6 +227,37 @@ class ModelClient(BaseModelClient):
             return [ModelInfo(id=item["id"], key=item["id"], loaded=None) for item in data["data"]]
         except (KeyError, TypeError) as exc:
             raise ModelError(f"Could not read the model list from {self.base_url}.") from exc
+
+    def _native_models(self) -> dict[str, Any]:
+        return self._get(self.base_url.removesuffix("/v1") + "/api/v1/models")
+
+    def _embedding_model(self, name: str) -> str:
+        """Confirm that an embedding model is loaded, and return the name to use in requests."""
+        try:
+            for item in self._native_models()["models"]:
+                ids = [instance["id"] for instance in item["loaded_instances"]]
+                if item["type"] == "embedding" and ids and name in (item["key"], *ids):
+                    return name if name in ids else ids[0]
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ModelError(f"Could not read the model list from {self.base_url}.") from exc
+        raise ModelNotReady(
+            f"The embedding model {name!r} is not loaded in LM Studio (understand.intent_model)."
+        )
+
+    def embed(self, model: str, texts: Sequence[str]) -> list[list[float]]:
+        payload = {"model": self._embedding_model(model), "input": list(texts)}
+        try:
+            response = self._http.post(self.base_url + "/embeddings", json=payload)
+        except httpx.TransportError as exc:
+            raise self._transport_error(exc) from exc
+        try:
+            items = sorted(response.json()["data"], key=lambda item: item["index"])
+            vectors = [item["embedding"] for item in items]
+        except (ValueError, KeyError, TypeError):
+            vectors = []
+        if response.is_error or len(vectors) != len(texts) or not all(vectors):
+            raise ModelError(f"LM Studio could not embed the text: {response.text[:300]}")
+        return vectors
 
     @staticmethod
     def _parse_native(data: dict[str, Any]) -> list[ModelInfo]:

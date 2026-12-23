@@ -4,8 +4,9 @@ This is my attempt at creating a coding agent using local SLM/LLM
 
 ## Status
 
-Early development. The config file, LM Studio client (`--check`) and code graph of definitions and
-imports (`--index`) work; the interview does not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
+Early development. The config file, LM Studio client (`--check`) and code graph (`--index`) work. The
+graph covers definitions, imports, calls, inheritance, references and tests. The interview does not
+exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
 
 ## Setup
 

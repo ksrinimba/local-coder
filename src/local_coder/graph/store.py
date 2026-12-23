@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Literal
 
 # Increase when the tables or the indexer's output change. Older graphs are then rebuilt.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE files (
     path TEXT PRIMARY KEY, hash TEXT NOT NULL, status TEXT NOT NULL, error TEXT
 );
@@ -37,9 +38,19 @@ CREATE INDEX raw_imports_file ON raw_imports (file);
 
 NodeKind = Literal["module", "class", "function", "method", "constant", "external"]
 EdgeKind = Literal[
-    "contains", "imports", "calls", "inherits", "references", "decorated_by", "tests"
+    "contains",
+    "imports",
+    "calls",
+    "inherits",
+    "references",
+    "decorated_by",
+    "overrides",
+    "tests",
 ]
 Confidence = Literal["resolved", "inferred", "unresolved"]
+
+USAGE_KINDS: tuple[EdgeKind, ...] = ("calls", "inherits", "references", "decorated_by")
+DERIVED_KINDS: tuple[EdgeKind, ...] = ("overrides", "tests")
 
 
 @dataclass(frozen=True)
@@ -170,7 +181,24 @@ class CodeGraph:
     def raw_imports(self) -> list[RawImport]:
         return [RawImport(*row) for row in self._db.execute("SELECT * FROM raw_imports")]
 
+    def file_dependencies(self) -> set[tuple[str, str]]:
+        """Return (file, other file it uses) pairs."""
+        return set(
+            self._db.execute(
+                "SELECT DISTINCT a.file, b.file FROM edges "
+                "JOIN nodes a ON a.id = source_id JOIN nodes b ON b.id = target_id "
+                "WHERE a.file <> b.file"
+            )
+        )
+
+    def meta(self, key: str) -> str | None:
+        row = self._db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
     # Writing
+
+    def set_meta(self, key: str, value: str) -> None:
+        self._db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, value))
 
     def remove_file(self, path: str) -> None:
         """Remove a file, its nodes and the edges that start in it."""
@@ -205,6 +233,21 @@ class CodeGraph:
     def clear_import_edges(self) -> None:
         self._db.execute("DELETE FROM edges WHERE kind = 'imports'")
         self._db.execute("DELETE FROM nodes WHERE kind = 'external'")
+
+    def replace_usages(self, path: str, edges: Iterable[Edge]) -> None:
+        """Replace the edges that say what code in this file uses."""
+        marks = ", ".join("?" for _ in USAGE_KINDS)
+        self._db.execute(
+            f"DELETE FROM edges WHERE kind IN ({marks}) "
+            "AND source_id IN (SELECT id FROM nodes WHERE file = ?)",
+            (*USAGE_KINDS, path),
+        )
+        self.add_edges(edges)
+
+    def replace_derived(self, edges: Iterable[Edge]) -> None:
+        marks = ", ".join("?" for _ in DERIVED_KINDS)
+        self._db.execute(f"DELETE FROM edges WHERE kind IN ({marks})", DERIVED_KINDS)
+        self.add_edges(edges)
 
     def rename_module(self, path: str, name: str, qualified_name: str) -> None:
         self._db.execute(

@@ -54,7 +54,9 @@ src/local_coder/
   graph/
     store.py      CodeGraph: SQLite schema, reads and writes
     modules.py    module names and import targets
-    indexer.py    ast + jedi -> nodes and edges
+    indexer.py    files -> nodes, and refreshing
+    usages.py     ast + jedi -> calls, inheritance, references
+    derived.py    overrides and tests, worked out from other edges
     queries.py    callers, callees, paths, overview, text search
   context.py      token budget and prompt assembly
   workflows/understand.py
@@ -163,6 +165,7 @@ files        path, hash, status (ok | unparsed), error
 nodes        id, kind, name, qualified_name, file, start_line, end_line, signature, docstring
 edges        source_id, target_id, target_name, kind, line, confidence
 raw_imports  file, source_id, level, module, name, line
+meta         key, value
 ```
 
 Node ids are text, such as `src/app.py::Server.start`, so they stay valid when a file is
@@ -170,19 +173,37 @@ re-indexed. A name defined again in the same file gets `#2`, `#3` and so on.
 
 - **Node kinds:** module, class, function, method, constant (module level), external.
 - **Edge kinds:** `contains`, `imports`, `calls`, `inherits`, `references`, `decorated_by`,
-  `tests`.
+  `overrides`, `tests`.
 - **Confidence:**
   - `resolved`: exactly one definition was found.
   - `inferred`: several candidates, or a rule of thumb such as a unique method name.
   - `unresolved`: no target found; only `target_name` is stored.
 - **`tests` edges** link a test function to the project code it calls.
 
-**Building it:** `ast` supplies nodes, line ranges and call sites. `jedi` resolves what each name
-refers to. Project code is never run.
+- **`overrides` edges** link a method to the inherited method it replaces. A call to the parent's
+  method may run the override, so "What might break?" must follow these too.
 
-**Refreshing:** compare file hashes at startup. Re-parse changed files, and re-resolve edges that
-pointed into them. Import edges are cheap, so they are all re-resolved from `raw_imports` whenever
-any file changes. A schema version change triggers a full rebuild.
+**Building it:** `ast` supplies nodes, line ranges and the places where names are used. `jedi`
+resolves what each name refers to. When `jedi` has no answer, exact matches such as `module.name`
+are used, but never guesses from a unique name. Calls to built-ins are not stored. Names on which
+`jedi` raises an error are counted and reported.
+
+**Project code is never run.** `jedi` imports modules it takes for compiled ones, which can include
+a project's own `pkg/time.py`. It is therefore given an environment that only offers the standard
+library, and there is no `python -m local_coder`, which would put the project on our own path.
+
+**Refreshing:** compare file hashes at startup and re-parse changed files. Import edges are cheap, so
+they are all re-resolved from `raw_imports`. `jedi` is slower, so it only repeats:
+
+- changed files, and files that import them directly or indirectly;
+- files that mention a name whose definition was added or removed;
+- everything, if a file was added or removed, or the `jedi` or Python version changed.
+
+The result must always equal a full rebuild. A schema version change triggers one.
+
+**Measured accuracy:** on 1,554 calls recorded while running real test suites, 88% led to the
+function that ran (including through `overrides`), 0.3% led elsewhere, and the rest were unresolved
+or missing. Most of those are plugin hooks, fixtures and functions passed as arguments.
 
 **File discovery:** `git ls-files` (tracked plus untracked, not ignored) when available. Otherwise
 walk the folder, skipping `.venv`, `__pycache__` and similar. Files that fail to parse are recorded

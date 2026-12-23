@@ -15,14 +15,15 @@ UNRESOLVED: Target = (None, "unresolved")
 class ModuleIndex:
     def __init__(self, paths: Iterable[str]):
         self.paths = set(paths)
+        # The folder each file is imported from, such as "src". "" is the project folder.
+        self.roots = {path: "/".join(self._root(path)) for path in self.paths}
+        self._all_roots = sorted({"", *self.roots.values()})
         self.names = {path: self._name(path) for path in self.paths}
         self._by_name: dict[str, list[str]] = defaultdict(list)
-        self._by_location: dict[str, str] = {}
         self._packages: set[str] = set()  # every leading part of a known module name
         for path in sorted(self.paths):
             location = ".".join(self._module_parts(path))
             self._by_name[self.names[path]].append(path)
-            self._by_location.setdefault(location, path)
             for dotted in (self.names[path], location):
                 parts = dotted.split(".")
                 self._packages.update(".".join(parts[:end]) for end in range(1, len(parts) + 1))
@@ -32,18 +33,29 @@ class ModuleIndex:
         parts = PurePosixPath(path).with_suffix("").parts
         return parts[:-1] if parts[-1] == "__init__" else parts
 
-    def _name(self, path: str) -> str:
-        """Dotted name used to import the file, judged from the folder layout."""
-        parts = self._module_parts(path)
+    def _root(self, path: str) -> tuple[str, ...]:
+        """Judge from the folder layout which folder a file is imported from."""
         folders = PurePosixPath(path).parent.parts
         start = len(folders)
         while start and "/".join((*folders[:start], "__init__.py")) in self.paths:
             start -= 1
-        if start == len(folders):  # not in a regular package
+        above = folders[:start]
+        if "src" in above:  # also covers packages inside a folder without an __init__.py
+            start = len(above) - above[::-1].index("src")
+        elif start == len(folders):  # not in a package
             start = 0
-            if "src" in folders:
-                start = len(folders) - folders[::-1].index("src")
-        return ".".join(parts[start:]) or "__init__"
+        return folders[:start]
+
+    def _name(self, path: str) -> str:
+        """Dotted name used to import the file."""
+        parts = self._module_parts(path)
+        depth = len(PurePosixPath(self.roots[path]).parts)
+        return ".".join(parts[depth:]) or "__init__"
+
+    def search_roots(self, importer: str) -> list[str]:
+        """Folders that absolute imports in a file are looked up in, nearest first."""
+        own = self.roots[importer]
+        return list(dict.fromkeys([own, *self._all_roots]))
 
     def _file(self, parts: Iterable[str]) -> str | None:
         base = "/".join(parts)
@@ -64,8 +76,9 @@ class ModuleIndex:
                 return next((i for i, (a, b) in enumerate(pairs) if a != b), len(here))
 
             return max(matches, key=shared), "inferred"
-        if path := self._by_location.get(dotted):
-            return path, "resolved"
+        for root in self.search_roots(importer):
+            if path := self._file((*PurePosixPath(root).parts, *dotted.split("."))):
+                return path, "resolved"
         if dotted.split(".")[0] not in sys.stdlib_module_names:
             # Scripts can import files next to them.
             folder = PurePosixPath(importer).parent.parts

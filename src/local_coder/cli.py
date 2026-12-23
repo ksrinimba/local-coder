@@ -99,6 +99,12 @@ def _counts(items: Sequence[str]) -> str:
     return ", ".join(f"{count:,} {name}" for name, count in Counter(items).most_common()) or "none"
 
 
+def _show_progress(stage: str, done: int, total: int) -> None:
+    if sys.stderr.isatty():
+        end = "\n" if done == total else ""
+        print(f"\r{stage} {done:,}/{total:,} files", end=end, file=sys.stderr, flush=True)
+
+
 def index(folder: Path) -> int:
     """Refresh a project's code graph and summarise it."""
     try:
@@ -106,9 +112,9 @@ def index(folder: Path) -> int:
         path = graph_path(GRAPH_DIR, project.root)
         started = time.perf_counter()
         with CodeGraph(path) as graph:
-            result = refresh(project, graph)
+            result = refresh(project, graph, _show_progress)
             elapsed = time.perf_counter() - started
-            nodes, imports = graph.nodes(), graph.edges("imports")
+            nodes, edges = graph.nodes(), graph.edges()
     except (ProjectError, OSError, sqlite3.Error) as exc:
         print(f"Could not index {folder}: {exc}", file=sys.stderr)
         return 1
@@ -117,10 +123,13 @@ def index(folder: Path) -> int:
     print(f"Graph    {path}")
     print(
         f"Files    {result.added} added, {result.changed} changed, {result.removed} removed, "
-        f"{result.unchanged} unchanged ({elapsed:.2f}s)"
+        f"{result.unchanged} unchanged; {result.linked} linked ({elapsed:.2f}s)"
     )
     print(f"Nodes    {_counts([node.kind for node in nodes])}")
-    print(f"Imports  {_counts([edge.confidence for edge in imports])}")
+    print(f"Edges    {_counts([edge.kind for edge in edges])}")
+    print(f"Calls    {_counts([edge.confidence for edge in edges if edge.kind == 'calls'])}")
+    if result.failed_lookups:
+        print(f"Warning  jedi failed on {result.failed_lookups:,} names; some links may be missing")
     for record in result.unparsed:
         print(f"Unparsed {record.path}: {record.error}")
     if not any(node.kind == "module" for node in nodes):

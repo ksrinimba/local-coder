@@ -148,6 +148,24 @@ def test_same_module_name_prefers_the_nearest(make_project):
     assert (edge.target_id, edge.confidence) == ("two/app/db.py", "inferred")
 
 
+@pytest.mark.parametrize("folder", ["", "src/"])
+def test_packages_inside_a_folder_without_init(make_project, folder):
+    package = f"{folder}company/tools"
+    root = make_project(
+        {
+            f"{package}/__init__.py": "",
+            f"{package}/run.py": "def go(): ...",
+            "main.py": "from company.tools.run import go\ngo()",
+        }
+    )
+    graph = build(root)
+    for kind in ("imports", "calls"):
+        assert [e.target_id for e in graph.edges(kind)] == [f"{package}/run.py::go"]
+    make_project({f"{package}/run.py": "class go: ..."})
+    refresh(Project(root), graph)
+    assert dump(graph) == dump(build(root))
+
+
 @pytest.mark.parametrize(
     "source",
     [b"def (", b"x = '\0'", b"# coding: nope\n", b"\xff", b"(" * 5000, b"-" * 50000 + b"1"],
@@ -217,8 +235,8 @@ def test_failed_refresh_leaves_the_graph_as_it_was(make_project):
     before = dump(graph)
     make_project({"src/shop/prices.py": "NEW = 1"})
 
-    def stop(done, total):
-        if done == total:
+    def stop(stage, done, total):
+        if stage == "Linking" and done == total:
             raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):

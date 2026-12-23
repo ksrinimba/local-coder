@@ -1,19 +1,23 @@
-"""Build and refresh the code graph with `ast`. Project code is never run."""
+"""Build and refresh the code graph. Project code is never run."""
 
 import ast
 import copy
 import hashlib
+import re
 import warnings
+from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from local_coder.graph.derived import override_edges, test_edges
 from local_coder.graph.modules import EXTERNAL, ModuleIndex
 from local_coder.graph.store import CodeGraph, Edge, FileRecord, Node, RawImport
+from local_coder.graph.usages import RESOLVER, UsageLinker, linkable_names
 from local_coder.project import Project
 
 MAX_CONSTANT_LENGTH = 200
 
-Progress = Callable[[int, int], None]
+Progress = Callable[[str, int, int], None]  # stage, done, total
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 
 
@@ -23,6 +27,8 @@ class RefreshResult:
     changed: int
     removed: int
     unchanged: int
+    linked: int  # files whose calls and references were worked out again
+    failed_lookups: int  # names jedi raised an error on
     unparsed: list[FileRecord]
 
 
@@ -180,7 +186,7 @@ def _index_file(graph: CodeGraph, path: str, source: bytes, digest: str) -> None
     )
 
 
-def _link_modules(graph: CodeGraph, paths: list[str]) -> None:
+def _link_modules(graph: CodeGraph, paths: list[str]) -> ModuleIndex:
     """Name modules and resolve imports. Any file can affect these, so redo them all."""
     index = ModuleIndex(paths)
     for path, dotted in index.names.items():
@@ -197,24 +203,42 @@ def _link_modules(graph: CodeGraph, paths: list[str]) -> None:
             external.add(target.removeprefix(EXTERNAL))
     graph.add_nodes(Node(EXTERNAL + name, "external", name, name) for name in sorted(external))
     graph.add_edges(edges)
+    return index
+
+
+def _importers(changed: set[str], dependencies: set[tuple[str, str]]) -> set[str]:
+    """Return the changed files and every file that imports them, directly or not."""
+    imported_by = defaultdict(set)
+    for file, imported in dependencies:
+        imported_by[imported].add(file)
+    found, queue = set(changed), list(changed)
+    while queue:
+        new = imported_by[queue.pop()] - found
+        found |= new
+        queue.extend(new)
+    return found
 
 
 def refresh(project: Project, graph: CodeGraph, progress: Progress | None = None) -> RefreshResult:
-    """Bring the graph up to date, parsing only files whose content changed."""
+    """Bring the graph up to date, redoing only what a change can affect."""
+    report = progress or (lambda stage, done, total: None)
     paths = project.python_files()
     with graph.transaction():
         known = {record.path: record.hash for record in graph.files()}
+        names_before = linkable_names(graph.nodes())
+        dependencies = graph.file_dependencies()
         removed = known.keys() - set(paths)
         for path in removed:
             graph.remove_file(path)
 
-        added = changed = 0
+        added, changed, sources = set(), set(), {}
         for done, path in enumerate(paths, start=1):
             try:
                 source, error = project.read_bytes(path), None
                 digest = hashlib.sha256(source).hexdigest()
             except OSError as exc:
                 source, error, digest = b"", f"Could not read: {exc.strerror}", ""
+            sources[path] = source
             if known.get(path) != digest or error:
                 graph.remove_file(path)
                 if error:
@@ -222,13 +246,41 @@ def refresh(project: Project, graph: CodeGraph, progress: Progress | None = None
                     graph.add_file(FileRecord(path, digest, "unparsed", error), [module], [], [])
                 else:
                     _index_file(graph, path, source, digest)
-                if path in known:
-                    changed += 1
-                else:
-                    added += 1
-            if progress:
-                progress(done, len(paths))
-        if added or changed or removed:
-            _link_modules(graph, paths)
+                (changed if path in known else added).add(path)
+            report("Reading", done, len(paths))
+
+        linked: set[str] = set()
+        failed_lookups = 0
+        new_resolver = graph.meta("resolver") != RESOLVER
+        if added or changed or removed or new_resolver:
+            modules = _link_modules(graph, paths)
+            nodes = graph.nodes()
+            if added or removed or new_resolver:
+                linked = set(paths)  # a new or missing file can change what any import means
+            else:
+                linked = _importers(changed, dependencies | graph.file_dependencies())
+                # Which names get looked up depends on what the project defines.
+                if different := names_before ^ linkable_names(nodes):
+                    for path in set(paths) - linked:
+                        words = re.findall(r"\w+", sources[path].decode("utf-8", "replace"))
+                        if not different.isdisjoint(words):
+                            linked.add(path)
+            linked -= {record.path for record in graph.files() if record.status != "ok"}
+            with UsageLinker(project.root, nodes, modules).session() as linker:
+                for done, path in enumerate(sorted(linked), start=1):
+                    graph.replace_usages(path, linker.edges(path, sources[path]))
+                    report("Linking", done, len(linked))
+                failed_lookups = linker.failures
+            edges = graph.edges()
+            graph.replace_derived([*override_edges(nodes, edges), *test_edges(nodes, edges)])
+            graph.set_meta("resolver", RESOLVER)
         unparsed = [record for record in graph.files() if record.status == "unparsed"]
-    return RefreshResult(added, changed, len(removed), len(paths) - added - changed, unparsed)
+    return RefreshResult(
+        added=len(added),
+        changed=len(changed),
+        removed=len(removed),
+        unchanged=len(paths) - len(added) - len(changed),
+        linked=len(linked),
+        failed_lookups=failed_lookups,
+        unparsed=unparsed,
+    )

@@ -1,13 +1,21 @@
 """Command-line entry point."""
 
 import argparse
+import sqlite3
 import sys
+import time
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
 from local_coder import __version__
 from local_coder.config import DEFAULT_CONFIG_PATH, Config, ConfigError, create_if_missing, load
+from local_coder.graph.indexer import refresh
+from local_coder.graph.store import CodeGraph, graph_path
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
+from local_coder.project import Project, ProjectError
+
+GRAPH_DIR = DEFAULT_CONFIG_PATH.parent / "graphs"
 
 FLAG_SETTINGS = {
     "base_url": "server.base_url",
@@ -28,6 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--check", action="store_true", help="check the config, server and model")
+    parser.add_argument(
+        "--index", type=Path, metavar="FOLDER", help="build or refresh a project's code graph"
+    )
     parser.add_argument(
         "--config",
         type=Path,
@@ -84,6 +95,40 @@ def check(config: Config, client: ModelClient) -> int:
     return 0
 
 
+def _counts(items: Sequence[str]) -> str:
+    return ", ".join(f"{count:,} {name}" for name, count in Counter(items).most_common()) or "none"
+
+
+def index(folder: Path) -> int:
+    """Refresh a project's code graph and summarise it."""
+    try:
+        project = Project(folder)
+        path = graph_path(GRAPH_DIR, project.root)
+        started = time.perf_counter()
+        with CodeGraph(path) as graph:
+            result = refresh(project, graph)
+            elapsed = time.perf_counter() - started
+            nodes, imports = graph.nodes(), graph.edges("imports")
+    except (ProjectError, OSError, sqlite3.Error) as exc:
+        print(f"Could not index {folder}: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"Project  {project.root}")
+    print(f"Graph    {path}")
+    print(
+        f"Files    {result.added} added, {result.changed} changed, {result.removed} removed, "
+        f"{result.unchanged} unchanged ({elapsed:.2f}s)"
+    )
+    print(f"Nodes    {_counts([node.kind for node in nodes])}")
+    print(f"Imports  {_counts([edge.confidence for edge in imports])}")
+    for record in result.unparsed:
+        print(f"Unparsed {record.path}: {record.error}")
+    if not any(node.kind == "module" for node in nodes):
+        print("\nNo Python files found.")
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     path = args.config.expanduser()
@@ -100,8 +145,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     print(f"Config   {'created' if created else 'ok     '} {path}")
+    if args.index:
+        return index(args.index)
     if not args.check:
-        print("\nThe interview is not built yet. Use --check to test the config and model.")
+        print("\nThe interview is not built yet. Use --check or --index.")
         return 0
     with ModelClient(config) as client:
         try:

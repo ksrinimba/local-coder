@@ -1,0 +1,213 @@
+"""SQLite storage for the code graph. It is a cache and can always be rebuilt."""
+
+import hashlib
+import sqlite3
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import astuple, dataclass
+from pathlib import Path
+from typing import Literal
+
+# Increase when the tables or the indexer's output change. Older graphs are then rebuilt.
+SCHEMA_VERSION = 1
+
+SCHEMA = """
+CREATE TABLE files (
+    path TEXT PRIMARY KEY, hash TEXT NOT NULL, status TEXT NOT NULL, error TEXT
+);
+CREATE TABLE nodes (
+    id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL,
+    file TEXT, start_line INTEGER, end_line INTEGER, signature TEXT, docstring TEXT
+);
+CREATE INDEX nodes_file ON nodes (file);
+CREATE INDEX nodes_name ON nodes (name);
+CREATE TABLE edges (
+    source_id TEXT NOT NULL, target_id TEXT, target_name TEXT NOT NULL, kind TEXT NOT NULL,
+    line INTEGER, confidence TEXT NOT NULL
+);
+CREATE INDEX edges_source ON edges (source_id, kind);
+CREATE INDEX edges_target ON edges (target_id, kind);
+-- Import statements as written. `imports` edges are worked out from these.
+CREATE TABLE raw_imports (
+    file TEXT NOT NULL, source_id TEXT NOT NULL, level INTEGER NOT NULL, module TEXT NOT NULL,
+    name TEXT, line INTEGER NOT NULL
+);
+CREATE INDEX raw_imports_file ON raw_imports (file);
+"""
+
+NodeKind = Literal["module", "class", "function", "method", "constant", "external"]
+EdgeKind = Literal[
+    "contains", "imports", "calls", "inherits", "references", "decorated_by", "tests"
+]
+Confidence = Literal["resolved", "inferred", "unresolved"]
+
+
+@dataclass(frozen=True)
+class FileRecord:
+    path: str
+    hash: str  # empty if the file could not be read
+    status: Literal["ok", "unparsed"]
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class Node:
+    """A piece of code.
+
+    Ids are readable and survive re-indexing: "src/app.py", "src/app.py::Server.start" or
+    "ext:httpx". A name defined again in the same file gets "#2", "#3" and so on.
+    """
+
+    id: str
+    kind: NodeKind
+    name: str
+    qualified_name: str  # dotted name for modules, name within the file for everything else
+    file: str | None = None
+    start_line: int | None = None  # includes decorators
+    end_line: int | None = None
+    signature: str | None = None
+    docstring: str | None = None
+
+
+@dataclass(frozen=True)
+class Edge:
+    source_id: str
+    target_id: str | None  # None when unresolved
+    target_name: str  # as written in the code
+    kind: EdgeKind
+    line: int | None
+    confidence: Confidence
+
+
+@dataclass(frozen=True)
+class RawImport:
+    file: str
+    source_id: str
+    level: int  # number of leading dots
+    module: str
+    name: str | None  # None for `import module`
+    line: int
+
+
+def graph_path(folder: Path, project_root: Path) -> Path:
+    digest = hashlib.sha256(str(project_root).encode("utf-8", "surrogateescape")).hexdigest()
+    return folder / f"{project_root.name or 'root'}-{digest[:12]}.sqlite3"
+
+
+class CodeGraph:
+    def __init__(self, path: Path | str = ":memory:"):
+        if path == ":memory:":
+            self._db = self._connect(path)
+            return
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self._db = self._connect(path)
+        except sqlite3.OperationalError:
+            raise  # locked or unwritable: deleting the file would not help
+        except sqlite3.DatabaseError:
+            path.unlink()  # damaged cache
+            self._db = self._connect(path)
+
+    @staticmethod
+    def _connect(path: Path | str) -> sqlite3.Connection:
+        db = sqlite3.connect(path, isolation_level=None)
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+                tables = db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+                for (name,) in tables.fetchall():
+                    db.execute(f'DROP TABLE "{name}"')
+                for statement in SCHEMA.split(";"):
+                    db.execute(statement)
+                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            db.execute("COMMIT")
+        except BaseException:
+            db.close()
+            raise
+        return db
+
+    def close(self) -> None:
+        self._db.close()
+
+    def __enter__(self) -> "CodeGraph":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        """Apply all changes made inside the block, or none of them."""
+        self._db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._db.execute("ROLLBACK")
+            raise
+        self._db.execute("COMMIT")
+
+    # Reading
+
+    def files(self) -> list[FileRecord]:
+        return [FileRecord(*row) for row in self._db.execute("SELECT * FROM files ORDER BY path")]
+
+    def nodes(self) -> list[Node]:
+        return [Node(*row) for row in self._db.execute("SELECT * FROM nodes ORDER BY id")]
+
+    def node(self, node_id: str) -> Node | None:
+        row = self._db.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        return Node(*row) if row else None
+
+    def edges(self, kind: EdgeKind | None = None) -> list[Edge]:
+        rows = self._db.execute(
+            "SELECT * FROM edges WHERE ?1 IS NULL OR kind = ?1 "
+            "ORDER BY source_id, kind, line, target_name, target_id",
+            (kind,),
+        )
+        return [Edge(*row) for row in rows]
+
+    def raw_imports(self) -> list[RawImport]:
+        return [RawImport(*row) for row in self._db.execute("SELECT * FROM raw_imports")]
+
+    # Writing
+
+    def remove_file(self, path: str) -> None:
+        """Remove a file, its nodes and the edges that start in it."""
+        self._db.execute(
+            "DELETE FROM edges WHERE source_id IN (SELECT id FROM nodes WHERE file = ?)", (path,)
+        )
+        for table, column in (("nodes", "file"), ("raw_imports", "file"), ("files", "path")):
+            self._db.execute(f"DELETE FROM {table} WHERE {column} = ?", (path,))
+
+    def add_file(
+        self,
+        record: FileRecord,
+        nodes: Iterable[Node],
+        edges: Iterable[Edge],
+        imports: Iterable[RawImport],
+    ) -> None:
+        self._db.execute("INSERT INTO files VALUES (?, ?, ?, ?)", astuple(record))
+        self.add_nodes(nodes)
+        self.add_edges(edges)
+        self._db.executemany(
+            "INSERT INTO raw_imports VALUES (?, ?, ?, ?, ?, ?)", map(astuple, imports)
+        )
+
+    def add_nodes(self, nodes: Iterable[Node]) -> None:
+        self._db.executemany(
+            "INSERT INTO nodes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", map(astuple, nodes)
+        )
+
+    def add_edges(self, edges: Iterable[Edge]) -> None:
+        self._db.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", map(astuple, edges))
+
+    def clear_import_edges(self) -> None:
+        self._db.execute("DELETE FROM edges WHERE kind = 'imports'")
+        self._db.execute("DELETE FROM nodes WHERE kind = 'external'")
+
+    def rename_module(self, path: str, name: str, qualified_name: str) -> None:
+        self._db.execute(
+            "UPDATE nodes SET name = ?, qualified_name = ? WHERE id = ?",
+            (name, qualified_name, path),
+        )

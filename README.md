@@ -4,8 +4,8 @@ This is my attempt at creating a coding agent using local SLM/LLM
 
 ## Status
 
-Early development. The config file, LM Studio client and `--check` work; the interview does not
-exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
+Early development. The config file, LM Studio client (`--check`) and code graph of definitions and
+imports (`--index`) work; the interview does not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
 
 ## Setup
 
@@ -17,6 +17,9 @@ source .venv/bin/activate
 pip install -e '.[dev]'
 local-coder --check
 ```
+
+To build or refresh a project's code graph, run `local-coder --index path/to/project`. The graph is
+stored in `~/.local-coder/graphs/`, and the project is not modified.
 
 The first run creates `~/.local-coder/config.toml`. Set `server.base_url` and `model.name` there.
 Flags such as `--model` override it for one run.

@@ -53,6 +53,7 @@ src/local_coder/
   project.py      file discovery, path sandbox
   graph/
     store.py      CodeGraph: SQLite schema, reads and writes
+    modules.py    module names and import targets
     indexer.py    ast + jedi -> nodes and edges
     queries.py    callers, callees, paths, overview, text search
   context.py      token budget and prompt assembly
@@ -158,16 +159,20 @@ extra dependency, and recursive queries cover the 1-3 step lookups needed here. 
 through `CodeGraph`, so the storage can be replaced later.
 
 ```
-files  path, hash, status (ok | unparsed)
-nodes  id, kind, name, qualified_name, file, start_line, end_line, signature, docstring
-edges  source_id, target_id, target_name, kind, line, confidence
+files        path, hash, status (ok | unparsed), error
+nodes        id, kind, name, qualified_name, file, start_line, end_line, signature, docstring
+edges        source_id, target_id, target_name, kind, line, confidence
+raw_imports  file, source_id, level, module, name, line
 ```
+
+Node ids are text, such as `src/app.py::Server.start`, so they stay valid when a file is
+re-indexed. A name defined again in the same file gets `#2`, `#3` and so on.
 
 - **Node kinds:** module, class, function, method, constant (module level), external.
 - **Edge kinds:** `contains`, `imports`, `calls`, `inherits`, `references`, `decorated_by`,
   `tests`.
 - **Confidence:**
-  - `resolved`: `jedi` found exactly one definition.
+  - `resolved`: exactly one definition was found.
   - `inferred`: several candidates, or a rule of thumb such as a unique method name.
   - `unresolved`: no target found; only `target_name` is stored.
 - **`tests` edges** link a test function to the project code it calls.
@@ -176,7 +181,8 @@ edges  source_id, target_id, target_name, kind, line, confidence
 refers to. Project code is never run.
 
 **Refreshing:** compare file hashes at startup. Re-parse changed files, and re-resolve edges that
-pointed into them. A schema version change triggers a full rebuild.
+pointed into them. Import edges are cheap, so they are all re-resolved from `raw_imports` whenever
+any file changes. A schema version change triggers a full rebuild.
 
 **File discovery:** `git ls-files` (tracked plus untracked, not ignored) when available. Otherwise
 walk the folder, skipping `.venv`, `__pycache__` and similar. Files that fail to parse are recorded

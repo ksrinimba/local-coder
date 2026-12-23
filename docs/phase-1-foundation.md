@@ -86,7 +86,7 @@ base_url = "http://127.0.0.1:1235/v1"
 timeout_seconds = 300
 
 [model]
-name = "flint"
+name = "flint"               # empty in the template; must be a loaded model
 temperature = 0.2
 max_output_tokens = 4096
 context_tokens = "auto"      # read from LM Studio, or set a number
@@ -110,12 +110,16 @@ LM Studio only, through its OpenAI-compatible API: `GET /v1/models` and
 ```python
 class ModelClient:
     def list_models(self) -> list[ModelInfo]
-    def chat(self, messages, max_tokens) -> Iterator[str]        # streamed text
+    def chat(self, messages, max_tokens) -> Iterator[Chunk]      # thinking, text, then end
     def choose(self, messages, schema, max_tokens) -> dict       # structured output
 ```
 
-- **Context size:** with `"auto"`, read `loaded_context_length` from `/api/v0/models`. If it is
-  unavailable, use 8,192 and say so.
+- **Context size:** with `"auto"`, read the loaded context length from `/api/v1/models`, which also
+  lists models that are not loaded. If it is unavailable, use 8,192 and say so.
+- **Wrong model:** LM Studio silently answers with whichever model is loaded when the requested name
+  is unknown. Confirm the configured model is loaded before every request.
+- **Errors:** LM Studio can report errors inside an HTTP 200 reply. Check the body, not just the
+  status. `base_url` must end in `/v1`.
 - **Loading:** never load or unload models without asking.
 - **Reasoning models:** `reasoning_content` arrives separately from `content` and uses up
   `max_tokens`. Show it as "thinking", never as the answer. If `finish_reason` is `length` with

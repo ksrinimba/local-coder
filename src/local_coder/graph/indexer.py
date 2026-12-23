@@ -49,6 +49,21 @@ def _docstring(node: Definition | ast.Module) -> str | None:
     return _text(text) if text else None
 
 
+def _is_type_checking(test: ast.expr) -> bool:
+    name = test.attr if isinstance(test, ast.Attribute) else getattr(test, "id", None)
+    return name == "TYPE_CHECKING"
+
+
+def _is_main_check(item: ast.AST) -> bool:
+    """Recognise `if __name__ == "__main__":`."""
+    if not isinstance(item, ast.If) or not isinstance(item.test, ast.Compare):
+        return False
+    sides = [item.test.left, *item.test.comparators]
+    return any(isinstance(side, ast.Name) and side.id == "__name__" for side in sides) and any(
+        isinstance(side, ast.Constant) and side.value == "__main__" for side in sides
+    )
+
+
 class _FileIndexer:
     """Collects the definitions and imports of one file."""
 
@@ -58,6 +73,7 @@ class _FileIndexer:
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
         self.imports: list[RawImport] = []
+        self.is_script = False
 
     def module(self, docstring: str | None = None) -> Node:
         lines = len(self.source.splitlines())  # for bytes: \n, \r\n and \r, the same as ast
@@ -86,26 +102,31 @@ class _FileIndexer:
             Edge(parent.id, node.id, node.name, "contains", node.start_line, "resolved")
         )
 
-    def _visit(self, tree: ast.AST, scope: Node) -> None:
+    def _visit(self, tree: ast.AST, scope: Node, typing_only: bool = False) -> None:
         for child in ast.iter_child_nodes(tree):
             match child:
                 case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
                     self._definition(child, scope)
-                case ast.Import():
-                    for alias in child.names:
-                        self._import(scope, 0, alias.name, None, child.lineno)
-                case ast.ImportFrom():
-                    for alias in child.names:
-                        self._import(
-                            scope, child.level, child.module or "", alias.name, child.lineno
-                        )
+                case ast.Import() | ast.ImportFrom():
+                    self._import(child, scope, typing_only)
+                case ast.If() if _is_type_checking(child.test):
+                    self._visit(ast.Module(child.body), scope, True)
+                    self._visit(ast.Module(child.orelse), scope, typing_only)
                 case ast.stmt() | ast.excepthandler() | ast.match_case():
                     if scope.kind == "module":
                         self._constants(child, scope)
-                    self._visit(child, scope)
+                        self.is_script = self.is_script or _is_main_check(child)
+                    self._visit(child, scope, typing_only)
 
-    def _import(self, scope: Node, level: int, module: str, name: str | None, line: int) -> None:
-        self.imports.append(RawImport(self.path, scope.id, level, module, name, line))
+    def _import(self, item: ast.Import | ast.ImportFrom, scope: Node, typing_only: bool) -> None:
+        for alias in item.names:
+            if isinstance(item, ast.Import):
+                level, module, name = 0, alias.name, None
+            else:
+                level, module, name = item.level, item.module or "", alias.name
+            self.imports.append(
+                RawImport(self.path, scope.id, level, module, name, item.lineno, typing_only)
+            )
 
     def _definition(self, item: Definition, scope: Node) -> None:
         if isinstance(item, ast.ClassDef):
@@ -182,7 +203,10 @@ def _index_file(graph: CodeGraph, path: str, source: bytes, digest: str) -> None
         graph.add_file(FileRecord(path, digest, "unparsed", error), [indexer.module()], [], [])
         return
     graph.add_file(
-        FileRecord(path, digest, "ok"), indexer.nodes.values(), indexer.edges, indexer.imports
+        FileRecord(path, digest, "ok", is_script=indexer.is_script),
+        indexer.nodes.values(),
+        indexer.edges,
+        indexer.imports,
     )
 
 
@@ -198,7 +222,8 @@ def _link_modules(graph: CodeGraph, paths: list[str]) -> ModuleIndex:
     for item in graph.raw_imports():
         target, confidence = index.resolve(item, node_ids)
         written = "." * item.level + ".".join(filter(None, (item.module, item.name)))
-        edges.append(Edge(item.source_id, target, written, "imports", item.line, confidence))
+        kind = "type_imports" if item.typing_only else "imports"
+        edges.append(Edge(item.source_id, target, written, kind, item.line, confidence))
         if target and target.startswith(EXTERNAL):
             external.add(target.removeprefix(EXTERNAL))
     graph.add_nodes(Node(EXTERNAL + name, "external", name, name) for name in sorted(external))

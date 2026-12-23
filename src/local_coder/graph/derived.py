@@ -51,7 +51,7 @@ def override_edges(nodes: Iterable[Node], edges: Sequence[Edge]) -> list[Edge]:
     return result
 
 
-def _in_test_file(path: str) -> bool:
+def in_test_file(path: str) -> bool:
     file = PurePosixPath(path)
     name = file.stem
     return (
@@ -72,7 +72,7 @@ def test_edges(nodes: Iterable[Node], edges: Sequence[Edge]) -> list[Edge]:
         while node_id in by_id:
             node = by_id[node_id]
             if node.kind in ("function", "method") and node.name.startswith("test"):
-                return node_id if _in_test_file(node.file) else None
+                return node_id if in_test_file(node.file) else None
             node_id = parents.get(node_id)
         return None
 
@@ -80,7 +80,7 @@ def test_edges(nodes: Iterable[Node], edges: Sequence[Edge]) -> list[Edge]:
     calls = (edge for edge in edges if edge.kind == "calls" and edge.target_id in by_id)
     for edge in sorted(calls, key=lambda edge: (edge.confidence != "resolved", edge.line)):
         target = by_id[edge.target_id]
-        if target.file is None or _in_test_file(target.file):
+        if target.file is None or in_test_file(target.file):
             continue
         if test := test_for(edge.source_id):
             first.setdefault(

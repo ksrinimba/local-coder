@@ -9,12 +9,13 @@ from pathlib import Path
 from typing import Literal
 
 # Increase when the tables or the indexer's output change. Older graphs are then rebuilt.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE files (
-    path TEXT PRIMARY KEY, hash TEXT NOT NULL, status TEXT NOT NULL, error TEXT
+    path TEXT PRIMARY KEY, hash TEXT NOT NULL, status TEXT NOT NULL, error TEXT,
+    is_script INTEGER NOT NULL
 );
 CREATE TABLE nodes (
     id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL,
@@ -28,10 +29,10 @@ CREATE TABLE edges (
 );
 CREATE INDEX edges_source ON edges (source_id, kind);
 CREATE INDEX edges_target ON edges (target_id, kind);
--- Import statements as written. `imports` edges are worked out from these.
+-- Import statements as written. `imports` and `type_imports` edges are worked out from these.
 CREATE TABLE raw_imports (
     file TEXT NOT NULL, source_id TEXT NOT NULL, level INTEGER NOT NULL, module TEXT NOT NULL,
-    name TEXT, line INTEGER NOT NULL
+    name TEXT, line INTEGER NOT NULL, typing_only INTEGER NOT NULL
 );
 CREATE INDEX raw_imports_file ON raw_imports (file);
 """
@@ -40,6 +41,7 @@ NodeKind = Literal["module", "class", "function", "method", "constant", "externa
 EdgeKind = Literal[
     "contains",
     "imports",
+    "type_imports",  # only under `if TYPE_CHECKING:`, so never at runtime
     "calls",
     "inherits",
     "references",
@@ -59,6 +61,7 @@ class FileRecord:
     hash: str  # empty if the file could not be read
     status: Literal["ok", "unparsed"]
     error: str | None = None
+    is_script: bool = False  # has an `if __name__ == "__main__"` block
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,7 @@ class RawImport:
     module: str
     name: str | None  # None for `import module`
     line: int
+    typing_only: bool = False
 
 
 def graph_path(folder: Path, project_root: Path) -> Path:
@@ -161,7 +165,8 @@ class CodeGraph:
     # Reading
 
     def files(self) -> list[FileRecord]:
-        return [FileRecord(*row) for row in self._db.execute("SELECT * FROM files ORDER BY path")]
+        rows = self._db.execute("SELECT * FROM files ORDER BY path")
+        return [FileRecord(*row[:-1], is_script=bool(row[-1])) for row in rows]
 
     def nodes(self) -> list[Node]:
         return [Node(*row) for row in self._db.execute("SELECT * FROM nodes ORDER BY id")]
@@ -179,7 +184,8 @@ class CodeGraph:
         return [Edge(*row) for row in rows]
 
     def raw_imports(self) -> list[RawImport]:
-        return [RawImport(*row) for row in self._db.execute("SELECT * FROM raw_imports")]
+        rows = self._db.execute("SELECT * FROM raw_imports")
+        return [RawImport(*row[:-1], typing_only=bool(row[-1])) for row in rows]
 
     def file_dependencies(self) -> set[tuple[str, str]]:
         """Return (file, other file it uses) pairs."""
@@ -215,11 +221,11 @@ class CodeGraph:
         edges: Iterable[Edge],
         imports: Iterable[RawImport],
     ) -> None:
-        self._db.execute("INSERT INTO files VALUES (?, ?, ?, ?)", astuple(record))
+        self._db.execute("INSERT INTO files VALUES (?, ?, ?, ?, ?)", astuple(record))
         self.add_nodes(nodes)
         self.add_edges(edges)
         self._db.executemany(
-            "INSERT INTO raw_imports VALUES (?, ?, ?, ?, ?, ?)", map(astuple, imports)
+            "INSERT INTO raw_imports VALUES (?, ?, ?, ?, ?, ?, ?)", map(astuple, imports)
         )
 
     def add_nodes(self, nodes: Iterable[Node]) -> None:
@@ -231,7 +237,7 @@ class CodeGraph:
         self._db.executemany("INSERT INTO edges VALUES (?, ?, ?, ?, ?, ?)", map(astuple, edges))
 
     def clear_import_edges(self) -> None:
-        self._db.execute("DELETE FROM edges WHERE kind = 'imports'")
+        self._db.execute("DELETE FROM edges WHERE kind IN ('imports', 'type_imports')")
         self._db.execute("DELETE FROM nodes WHERE kind = 'external'")
 
     def replace_usages(self, path: str, edges: Iterable[Edge]) -> None:

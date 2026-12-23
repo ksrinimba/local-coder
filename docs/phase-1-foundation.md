@@ -57,7 +57,8 @@ src/local_coder/
     indexer.py    files -> nodes, and refreshing
     usages.py     ast + jedi -> calls, inheritance, references
     derived.py    overrides and tests, worked out from other edges
-    queries.py    callers, callees, paths, overview, text search
+    queries.py    uses, calls, paths, overview, text search
+  report.py       query results as plain text
   context.py      token budget and prompt assembly
   workflows/understand.py
   session.py      save and resume
@@ -157,14 +158,14 @@ MiniAgent.prompt (mini_coding_agent.py:422-428)
 ## Code graph
 
 Stored in SQLite, one database per project, in `~/.local-coder/graphs/`. SQLite needs no server or
-extra dependency, and recursive queries cover the 1-3 step lookups needed here. All access goes
+extra dependency, and lets a refresh replace only what changed. All access goes
 through `CodeGraph`, so the storage can be replaced later.
 
 ```
-files        path, hash, status (ok | unparsed), error
+files        path, hash, status (ok | unparsed), error, is_script
 nodes        id, kind, name, qualified_name, file, start_line, end_line, signature, docstring
 edges        source_id, target_id, target_name, kind, line, confidence
-raw_imports  file, source_id, level, module, name, line
+raw_imports  file, source_id, level, module, name, line, typing_only
 meta         key, value
 ```
 
@@ -172,8 +173,8 @@ Node ids are text, such as `src/app.py::Server.start`, so they stay valid when a
 re-indexed. A name defined again in the same file gets `#2`, `#3` and so on.
 
 - **Node kinds:** module, class, function, method, constant (module level), external.
-- **Edge kinds:** `contains`, `imports`, `calls`, `inherits`, `references`, `decorated_by`,
-  `overrides`, `tests`.
+- **Edge kinds:** `contains`, `imports`, `type_imports`, `calls`, `inherits`, `references`,
+  `decorated_by`, `overrides`, `tests`.
 - **Confidence:**
   - `resolved`: exactly one definition was found.
   - `inferred`: several candidates, or a rule of thumb such as a unique method name.
@@ -215,16 +216,26 @@ objects). Results and prompts show confidence and never present the graph as com
 
 ## Graph queries
 
-| Query | Used for |
-|---|---|
-| `overview()` | Entry points, most-connected modules, import layers, import cycles |
-| `callees(node, depth)` | How does it work? |
-| `callers(node, depth)` | Who uses it? What might break? Includes related tests |
-| `path(a, b)` | How does A reach B? Shortest call path |
-| `search(text)` | Free-text questions: match names and docstrings (SQLite FTS5, else `LIKE`) |
+| Query | Flag | Used for |
+|---|---|---|
+| `overview()` | `--overview` | Entry points, most-used modules and code, import layers, import cycles |
+| `calls(node, depth)` | `--calls NAME` | How does it work? |
+| `uses(node, depth)` | `--uses NAME` | Who uses it? What might break? Includes related tests |
+| `path(a, b)` | `--path FROM TO` | How does A reach B? |
+| `search(text)` | `--search TEXT` | Free-text questions |
 
-Entry points are `[project.scripts]`, `__main__.py` and `if __name__ == "__main__"` blocks. Every
-query limits its depth and handles cycles.
+The graph is loaded into memory for each question, which takes a few hundredths of a second.
+Queries handle cycles, and `uses` and `calls` stop at `max_graph_depth`.
+
+- **Entry points** are `[project.scripts]`, `__main__.py` and `if __name__ == "__main__"` blocks.
+- **Overrides:** calling an inherited method may run an override, and using an override may happen
+  through the inherited method. Both are followed and marked "possibly".
+- **Paths** prefer certain calls, then uncertain ones, then functions passed along as callbacks.
+- **Import cycles** ignore imports under `if TYPE_CHECKING:` or inside functions.
+- **Untraced calls** with a matching name are listed separately, never mixed with known uses.
+- **Search** scores words from names, signatures, docstrings and bodies, splitting identifiers and
+  ignoring word endings. On 30 questions about four codebases, the right code was in the top 10 for
+  22, one link away for 3 and missed for 5. The misses use different words from the code.
 
 ## Understand workflow
 

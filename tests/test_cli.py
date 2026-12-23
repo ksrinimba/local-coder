@@ -60,3 +60,32 @@ def test_index_reports_missing_and_empty_folders(run, make_project, tmp_path, mo
     assert "Folder not found" in capsys.readouterr().err
     assert run("--index", str(make_project({}))) == 1
     assert "No Python files" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        (["--overview"], "1 Python file, 1 test file"),
+        (["--uses", "low"], "Used indirectly by\n  top  through middle  a.py:3"),
+        (["--uses", "low", "--depth", "1"], "Used directly by\n  middle  calls it  a.py:2"),
+        (["--calls", "top"], "Uses directly\n  middle  calls  a.py:2"),
+        (["--path", "top", "low"], "calls middle  (line 3; a.py:2)\n    calls low"),
+        (["--path", "low", "top"], "the other way: --path a.py::top a.py::low"),
+        (["--search", "middle"], "middle  a.py:2"),
+    ],
+)
+def test_questions(run, make_project, tmp_path, monkeypatch, capsys, question, expected):
+    monkeypatch.setattr(cli, "GRAPH_DIR", tmp_path / "graphs")
+    source = "def low(): ...\ndef middle(): low()\ndef top(): middle()\n"
+    root = make_project({"a.py": source, "test_a.py": "import a\ndef test_low(): a.low()"})
+    # The model server is never contacted.
+    monkeypatch.setattr(cli, "ModelClient", None)
+    assert run("--project", str(root), *question) == 0
+    assert expected in capsys.readouterr().out
+
+
+def test_question_about_unknown_name(run, make_project, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "GRAPH_DIR", tmp_path / "graphs")
+    root = make_project({"a.py": "def low(): ..."})
+    assert run("--project", str(root), "--uses", "lwo") == 1
+    assert "Did you mean: low" in capsys.readouterr().err

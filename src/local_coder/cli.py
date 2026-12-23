@@ -8,9 +8,10 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from local_coder import __version__
+from local_coder import __version__, report
 from local_coder.config import DEFAULT_CONFIG_PATH, Config, ConfigError, create_if_missing, load
 from local_coder.graph.indexer import refresh
+from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, graph_path
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
 from local_coder.project import Project, ProjectError
@@ -22,6 +23,7 @@ FLAG_SETTINGS = {
     "model": "model.name",
     "max_output_tokens": "model.max_output_tokens",
     "context_tokens": "model.context_tokens",
+    "depth": "understand.max_graph_depth",
 }
 
 
@@ -45,6 +47,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CONFIG_PATH,
         help="config file (default: %(default)s)",
     )
+    group = parser.add_argument_group("questions answered without a model")
+    group.add_argument(
+        "--project", type=Path, default=Path("."), help="project folder (default: current)"
+    )
+    question = group.add_mutually_exclusive_group()
+    question.add_argument("--overview", action="store_true", help="entry points and structure")
+    question.add_argument("--uses", metavar="NAME", help="who uses it, and what might break?")
+    question.add_argument("--calls", metavar="NAME", help="what does it call and use?")
+    question.add_argument(
+        "--path", nargs=2, metavar=("FROM", "TO"), help="how does one function reach another?"
+    )
+    question.add_argument("--search", metavar="TEXT", help="find code by name or description")
+    group.add_argument("--depth", type=int, help="understand.max_graph_depth for this run")
     group = parser.add_argument_group("overrides for this run")
     group.add_argument("--base-url", help="server.base_url")
     group.add_argument("--model", help="model.name")
@@ -138,6 +153,42 @@ def index(folder: Path) -> int:
     return 0
 
 
+def ask(args: argparse.Namespace, depth: int) -> int:
+    """Refresh the graph, then answer one question from it."""
+    try:
+        project = Project(args.project)
+        with CodeGraph(graph_path(GRAPH_DIR, project.root)) as graph:
+            result = refresh(project, graph, _show_progress)
+            queries = CodeQueries(graph, project)
+    except (ProjectError, OSError, sqlite3.Error) as exc:
+        print(f"Could not index {args.project}: {exc}", file=sys.stderr)
+        return 1
+    if result.failed_lookups or result.unparsed:
+        print(
+            f"Note: {len(result.unparsed)} files could not be parsed and {result.failed_lookups} "
+            "names could not be looked up, so answers may be incomplete.\n",
+            file=sys.stderr,
+        )
+    try:
+        if args.overview:
+            print(report.overview(queries.overview()))
+        elif args.uses:
+            target = queries.find(args.uses)
+            print(report.uses(queries, target, queries.uses(target, depth)))
+        elif args.calls:
+            target = queries.find(args.calls)
+            print(report.calls(queries, target, queries.calls(target, depth)))
+        elif args.path:
+            start, end = (queries.find(name) for name in args.path)
+            print(report.path(queries, start, end))
+        else:
+            print(report.search(queries, queries.search(args.search)))
+    except NameNotFound as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     path = args.config.expanduser()
@@ -153,11 +204,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(exc, file=sys.stderr)
         return 2
 
-    print(f"Config   {'created' if created else 'ok     '} {path}")
+    if created or args.check or args.index:
+        print(f"Config   {'created' if created else 'ok     '} {path}")
     if args.index:
         return index(args.index)
+    if args.overview or args.uses or args.calls or args.path or args.search:
+        return ask(args, config.understand.max_graph_depth)
     if not args.check:
-        print("\nThe interview is not built yet. Use --check or --index.")
+        print("The interview is not built yet. See --help for what works.")
         return 0
     with ModelClient(config) as client:
         try:

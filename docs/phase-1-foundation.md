@@ -1,0 +1,272 @@
+# Phase 1 design spec: Foundation
+
+Date: 2026-12-22. Status: draft for review.
+Background: [proposal.md](proposal.md)
+
+## Goal
+
+Run `local-coder`, answer a few questions, and get an accurate, source-referenced explanation
+of an existing Python project, file or function from a local model.
+
+**Principle:** Python works out the facts about the code using a graph database. The model only
+explains them.
+
+**In scope:** configuration, LM Studio connection, code graph, graph queries, context handling,
+interview, Understand workflow, sessions.
+
+**Out of scope:** Ollama, editing files, running commands or tests, new projects, delegation, benchmark.
+Phase 1 never modifies the user's source. Goals that are not built yet are not shown in the menu.
+
+## User flow
+
+```
+Project    Resume last session / Current folder / Recent / Enter path
+Indexing   Build or refresh the code graph, with progress
+Goal       Understand
+Scope      Whole project / A file / A function or class   [searchable list from the graph]
+Focus      Depends on scope, see below
+Brief      Scope, focus, code to be included -> Go / Edit / Cancel
+Result     Answer -> Follow-up / New task / Quit
+```
+
+| Focus | Scopes | Needs the model? |
+|---|---|---|
+| Overview | project, file | Yes |
+| How does it work? | file, symbol | Yes |
+| Who uses it? What might break? | file, symbol | No; explanation optional |
+| How does A reach B? | symbol, plus a second symbol | No; explanation optional |
+| Specific question (free text) | all | Yes |
+
+The server and model come from the config file, so the interview does not ask about them. Focus
+types that need no model still work when the server is down.
+
+Ctrl-C during generation cancels that step and returns to the Result menu. At a menu, it exits.
+
+## Structure
+
+```
+src/local_coder/
+  cli.py          entry point, flags, main loop
+  config.py       load and validate config.toml
+  interview.py    questions -> Brief
+  model.py        ModelClient, FakeModelClient
+  project.py      file discovery, path sandbox
+  graph/
+    store.py      CodeGraph: SQLite schema, reads and writes
+    indexer.py    ast + jedi -> nodes and edges
+    queries.py    callers, callees, paths, overview, text search
+  context.py      token budget and prompt assembly
+  workflows/understand.py
+  session.py      save and resume
+tests/
+```
+
+The interview produces plain data, and workflows take that data and never prompt the user
+themselves. This lets workflows be tested without a terminal.
+
+```python
+@dataclass
+class Brief:
+    project: Path
+    goal: str               # "understand"
+    scope: str              # "project" | "file" | "symbol"
+    target: str | None      # "src/app.py" or "src/app.py::Server.start"
+    focus: str              # "overview" | "how" | "impact" | "path" | "question"
+    second_target: str | None   # for "path"
+    question: str | None        # for "question"
+```
+
+## Configuration
+
+One file, `~/.local-coder/config.toml`, created with comments on first run.
+
+```toml
+[server]
+base_url = "http://127.0.0.1:1235/v1"
+timeout_seconds = 300
+
+[model]
+name = "flint"
+temperature = 0.2
+max_output_tokens = 4096
+context_tokens = "auto"      # read from LM Studio, or set a number
+
+[understand]
+max_graph_depth = 2
+allow_model_lookup = true    # one extra lookup round for free-text questions
+```
+
+- Precedence: command-line flags, then the config file, then built-in defaults.
+- Unknown keys and invalid values are errors that name the setting.
+- The template uses LM Studio's usual port, 1234. This machine's server is on 1235.
+- Config is never read from inside a project. Otherwise a downloaded repository could redirect
+  source code to another server.
+
+## Model connection
+
+LM Studio only, through its OpenAI-compatible API: `GET /v1/models` and
+`POST /v1/chat/completions`.
+
+```python
+class ModelClient:
+    def list_models(self) -> list[ModelInfo]
+    def chat(self, messages, max_tokens) -> Iterator[str]        # streamed text
+    def choose(self, messages, schema, max_tokens) -> dict       # structured output
+```
+
+- **Context size:** with `"auto"`, read `loaded_context_length` from `/api/v0/models`. If it is
+  unavailable, use 8,192 and say so.
+- **Loading:** never load or unload models without asking.
+- **Reasoning models:** `reasoning_content` arrives separately from `content` and uses up
+  `max_tokens`. Show it as "thinking", never as the answer. If `finish_reason` is `length` with
+  empty content, retry once with a larger limit.
+- **Bad structured output:** validate, retry once with the error, then continue without it.
+
+**Checked on this machine:** LM Studio returned valid JSON for a schema request to `flint`, but
+the `path` value was an invented URL. A schema guarantees shape, not truth, so any symbol the
+model picks must come from an `enum` built from the graph.
+
+## Context handling
+
+This replaces `history_text()` and `clip()`.
+
+- **Budget:** context size, minus the output reserve, minus a 10% margin. Estimate tokens as
+  characters / 3, then correct the ratio using the `usage` figures the server returns.
+- **Order:** stable content first (system prompt, project summary), changing content last. This
+  helps the server reuse its prompt cache.
+- **Priority when space is short:** (1) instructions and question, (2) target source,
+  (3) graph facts, (4) source of related nodes, nearest and best-resolved first, (5) earlier
+  turns, oldest dropped first.
+- **No silent cuts:** source is included as whole functions or classes with line numbers. If one
+  does not fit, include its signature and docstring and tell the model the body was omitted.
+
+Graph facts are short text lines, for example:
+
+```
+MiniAgent.prompt (mini_coding_agent.py:422-428)
+  calls MiniAgent.history_text (390-417) [resolved]
+```
+
+## Code graph
+
+Stored in SQLite, one database per project, in `~/.local-coder/graphs/`. SQLite needs no server or
+extra dependency, and recursive queries cover the 1-3 step lookups needed here. All access goes
+through `CodeGraph`, so the storage can be replaced later.
+
+```
+files  path, hash, status (ok | unparsed)
+nodes  id, kind, name, qualified_name, file, start_line, end_line, signature, docstring
+edges  source_id, target_id, target_name, kind, line, confidence
+```
+
+- **Node kinds:** module, class, function, method, constant (module level), external.
+- **Edge kinds:** `contains`, `imports`, `calls`, `inherits`, `references`, `decorated_by`,
+  `tests`.
+- **Confidence:**
+  - `resolved`: `jedi` found exactly one definition.
+  - `inferred`: several candidates, or a rule of thumb such as a unique method name.
+  - `unresolved`: no target found; only `target_name` is stored.
+- **`tests` edges** link a test function to the project code it calls.
+
+**Building it:** `ast` supplies nodes, line ranges and call sites. `jedi` resolves what each name
+refers to. Project code is never run.
+
+**Refreshing:** compare file hashes at startup. Re-parse changed files, and re-resolve edges that
+pointed into them. A schema version change triggers a full rebuild.
+
+**File discovery:** `git ls-files` (tracked plus untracked, not ignored) when available. Otherwise
+walk the folder, skipping `.venv`, `__pycache__` and similar. Files that fail to parse are recorded
+as `unparsed` and do not stop indexing. All reads go through the path sandbox, which rejects paths
+and symlinks leaving the project.
+
+**Limit:** Python is too dynamic for a complete call graph (`getattr`, callbacks, injected
+objects). Results and prompts show confidence and never present the graph as complete.
+
+## Graph queries
+
+| Query | Used for |
+|---|---|
+| `overview()` | Entry points, most-connected modules, import layers, import cycles |
+| `callees(node, depth)` | How does it work? |
+| `callers(node, depth)` | Who uses it? What might break? Includes related tests |
+| `path(a, b)` | How does A reach B? Shortest call path |
+| `search(text)` | Free-text questions: match names and docstrings (SQLite FTS5, else `LIKE`) |
+
+Entry points are `[project.scripts]`, `__main__.py` and `if __name__ == "__main__"` blocks. Every
+query limits its depth and handles cycles.
+
+## Understand workflow
+
+1. **Query:** the focus selects the graph queries. For free text, run `search()`, then expand the
+   best matches through callers and callees up to `max_graph_depth`.
+2. **Direct answer:** for "Who uses it?" and "How does A reach B?", show the result as a table or
+   path straight away, then offer "Explain this".
+3. **Lookup (free text only, optional):** show the model the candidate list and let it add up to
+   5 more nodes from an `enum` of graph entries. One round only. Skipped when
+   `allow_model_lookup` is false.
+4. **Explain:** assemble the prompt from graph facts and source, then stream Markdown that cites
+   `file:line`.
+5. **Check:** flag any cited file or line that does not exist or was not shown to the model.
+
+A follow-up keeps the current nodes and runs the workflow as a free-text question.
+
+## Sessions
+
+JSON in `~/.local-coder/sessions/`, holding the brief, the nodes used, and questions and answers.
+Source is re-read on resume, so it is never stale. Recent projects are taken from saved sessions.
+Config, graphs and sessions all stay outside the project, so Understand leaves no files behind.
+
+## Errors
+
+| Situation | Behavior |
+|---|---|
+| Config missing | Create it from the template and show its path |
+| Server not found | Show the URL and name `server.base_url`; offer Retry or model-free questions |
+| Model not found or not loaded | Name `model.name`, list available models; ask before loading |
+| No Python files | Say so and return to project selection |
+| Context too small for the target | Warn in the brief and suggest a narrower scope |
+| Connection lost mid-answer | Keep the partial text, marked incomplete; offer Retry |
+
+## Dependencies
+
+Python 3.11+ (for `tomllib`), `jedi`, `questionary`, `rich` and `httpx`. SQLite comes with Python.
+Development: `pytest`, `ruff`. Python 3.11+ must be installed first; only 3.9.6 was found here.
+
+`mini-coding-agent` is Apache 2.0, so any code copied from it keeps its attribution.
+
+## Build steps
+
+1. Package skeleton, config and `ModelClient`, with a `local-coder --check` command.
+2. File discovery, path sandbox, graph store and `ast` indexing (nodes, `contains`, `imports`).
+3. `jedi` resolution (`calls`, `inherits`, `references`, `tests`) and refreshing.
+4. Graph queries, usable from command-line flags without a model.
+5. Context budget, prompt assembly and the Understand workflow.
+6. Interview, sessions and resume.
+
+## Done when
+
+- [ ] `--check` uses the config file and reports the server, model and context size.
+- [ ] Changing the URL or model requires only a config edit.
+- [ ] On a small fixture project, the graph matches a hand-written list of nodes and edges (tested).
+- [ ] After editing one file, a refresh gives the same graph as a full rebuild (tested).
+- [ ] "Who uses it?" and "How does A reach B?" work with the server stopped.
+- [ ] All scopes and focus types work from start to finish on `mini-coding-agent` with LM Studio.
+- [ ] On that project, "How does the agent limit prompt size?" puts `history_text` and `clip` in
+      the prompt, and the answer cites them correctly.
+- [ ] Prompts never exceed the budget, and the target source is never silently cut (tested).
+- [ ] Paths and symlinks outside the project are rejected (tested).
+- [ ] The user's project is unchanged after a run (tested).
+- [ ] The test suite runs without a model server, using `FakeModelClient`.
+
+## Decisions
+
+- Server, model and limits live in a config file.
+- Only LM Studio is supported and tested in phase 1.
+- Understand uses a code graph and logic first, and the model last.
+- SQLite is the graph store, and `jedi` resolves names.
+
+## Open question
+
+**Which model to use.** The config makes this easy to change. `flint` is currently loaded. LM Studio
+estimates 10.9 GiB for Qwen2.5-Coder 14B at 16K context and refuses it under the current resource
+settings, possibly because `flint` is loaded.

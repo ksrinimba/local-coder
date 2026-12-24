@@ -68,6 +68,23 @@ class Attempt:
     changes: list[Change] = field(default_factory=list)
     problem: str | None = None  # why it does not work; None if it does
     still_failing: list[str] = field(default_factory=list)  # other tests, after a fix that works
+    thinking: int = 0  # the limit it was made with; 0 means none
+
+
+@dataclass(frozen=True)
+class Remark:
+    """What the user says about a proposed fix."""
+
+    text: str
+    about: str  # the proposed change, as a diff, or "" if there was none
+
+    def add_to(self, message: Message) -> str:
+        start, task, _ = message["content"].rpartition("# Task\n")
+        proposal = f"# Earlier proposal, not applied\n{self.about}\n\n" if self.about else ""
+        return (
+            f"{start}{proposal}# What the user says about it\n{self.text}\n\n"
+            f"{task}Fix the bug in the code shown above, and follow what the user says."
+        )
 
 
 def run_all(tester: Tester) -> Run:
@@ -181,83 +198,112 @@ def prepare(failure: Result, ran: Sequence[Node], queries: CodeQueries, budget: 
     return DebugPrompt(messages, estimate_tokens(SYSTEM + user), shown, left_out)
 
 
-def attempt(
-    tester: Tester,
-    before: Run,
-    test: str,
-    prompt: DebugPrompt,
-    client: BaseModelClient,
-    output_tokens: int,
-    thinking: int,
-    note: Note,
-    status: Note,
-    approve: Callable[[Attempt], bool],
-) -> Attempt:
-    """Let the model propose a fix, and test it in a new copy.
+@dataclass
+class Case:
+    """One failing test, for which several fixes can be tried."""
 
-    `approve` is asked before the changed code runs, if the tests cannot be confined.
-    """
-    reply, cut_off = _ask(client, prompt, output_tokens, thinking, status)
-    cause, proposed = edits.parse(reply)
-    result = Attempt(cause)
-    if cut_off:
-        result.problem = "The model's reply was cut off. Increase model.max_output_tokens."
+    tester: Tester
+    before: Run
+    test: str
+    prompt: DebugPrompt
+    client: BaseModelClient
+    config: Config
+    note: Note
+    status: Note
+    # Asked before changed code runs, if the tests cannot be confined.
+    approve: Callable[[Attempt], bool]
+
+    @property
+    def limits(self) -> tuple[int, ...]:
+        """How long the model may think at the first try and the second."""
+        changes = self.config.changes
+        return tuple(dict.fromkeys((changes.first_thinking_tokens, changes.second_thinking_tokens)))
+
+    def solve(self, remark: Remark | None = None) -> Attempt:
+        """Look for a fix, and try once more with more thinking if the first does not work."""
+        attempts: list[Attempt] = []
+        for thinking in self.limits:
+            if attempts:
+                self.note(f"This did not work: {attempts[-1].problem}")
+                self.note("Starting again, with more thinking. This can take a minute")
+            try:
+                result = self.attempt(thinking, remark)
+            except ModelError:
+                if not attempts:
+                    raise
+                break  # keep what the first attempt found
+            attempts.append(result)
+            if result.problem is None:
+                return result
+        # One that could at least be tested says more than one that could not.
+        return next((item for item in reversed(attempts) if item.changes), attempts[-1])
+
+    def attempt(self, thinking: int, remark: Remark | None = None) -> Attempt:
+        """Let the model propose a fix, and test it in a new copy."""
+        reply, cut_off = self._ask(thinking, remark)
+        cause, proposed = edits.parse(reply)
+        result = Attempt(cause, thinking=thinking)
+        if cut_off:
+            result.problem = "The model's reply was cut off. Increase model.max_output_tokens."
+            return result
+        with ProjectCopy(self.tester.project) as copy:
+            try:
+                files = {node.file for node in self.prompt.shown}
+                current = {path: (copy.root / path).read_bytes() for path in sorted(files)}
+                for path, content in edits.make(proposed, current).items():
+                    copy.write(path, content)
+            except (edits.EditError, ChangeError, OSError) as exc:
+                result.problem = str(exc)
+                return result
+            result.changes = copy.changes
+            if not self.tester.confined and not self.approve(result):
+                result.problem = "It was not tested, because you did not approve it."
+                return result
+            self._test(copy, result)
         return result
-    with ProjectCopy(tester.project) as copy:
-        try:
-            files = {node.file for node in prompt.shown}
-            current = {path: (copy.root / path).read_bytes() for path in sorted(files)}
-            for path, content in edits.make(proposed, current).items():
-                copy.write(path, content)
-        except (edits.EditError, ChangeError, OSError) as exc:
-            result.problem = str(exc)
-            return result
-        result.changes = copy.changes
-        if not tester.confined and not approve(result):
-            result.problem = "It was not tested, because you did not approve it."
-            return result
-        note("Testing the proposed change")
-        run = tester.run(copy, [test])
-        if run.problem or run.results.get(test) is None:
+
+    def _test(self, copy: ProjectCopy, result: Attempt) -> None:
+        self.note("Testing the proposed change")
+        run = self.tester.run(copy, [self.test])
+        if run.problem or self.test not in run.results:
             result.problem = run.problem or "The test is gone after the change."
-        elif run.results[test].outcome != "passed":
+        elif run.results[self.test].outcome != "passed":
             result.problem = "The test still fails."
         if result.problem:
-            return result
-        note("The test passes now. Running all tests")
-        after = tester.run(copy)
-    if worse := broken(before, after):
-        result.problem = f"Tests that passed before now fail: {', '.join(worse[:5])}" + (
-            f" and {len(worse) - 5} more" if len(worse) > 5 else ""
-        )
-    elif not works(test, before, after):
-        result.problem = after.problem or "The test still fails together with the other tests."
-    else:
-        result.still_failing = [item.id for item in after.failures]
-    return result
+            return
+        self.note("The test passes now. Running all tests")
+        after = self.tester.run(copy)
+        if worse := broken(self.before, after):
+            more = f" and {len(worse) - 5} more" if len(worse) > 5 else ""
+            result.problem = f"Tests that passed before now fail: {', '.join(worse[:5])}{more}"
+        elif not works(self.test, self.before, after):
+            result.problem = after.problem or "The test still fails together with the other tests."
+        else:
+            result.still_failing = [item.id for item in after.failures]
+
+    def _ask(self, thinking: int, remark: Remark | None) -> tuple[str, bool]:
+        """Return the model's reply, and whether it was cut off."""
+        messages = self.prompt.messages
+        if remark:
+            messages = [*messages[:-1], {"role": "user", "content": remark.add_to(messages[-1])}]
+        output = output_limit(self.client.context_tokens(), self.config.model.max_output_tokens)
+        started, parts, reason = time.monotonic(), [], None
+        try:
+            # Closing the stream makes LM Studio stop working after Ctrl-C.
+            with closing(self.client.chat(messages, output, max_thinking=thinking)) as chunks:
+                for chunk in chunks:
+                    if chunk.kind == "end":
+                        reason = chunk.finish_reason
+                    elif chunk.kind == "text":
+                        parts.append(chunk.text)
+                    doing = "Writing a fix" if parts else "Thinking"
+                    self.status(f"{doing}, {int(time.monotonic() - started)} s (Ctrl-C to cancel)")
+        finally:
+            self.status("")
+        return "".join(parts), reason == "length"
 
 
-def _ask(
-    client: BaseModelClient, prompt: DebugPrompt, output_tokens: int, thinking: int, status: Note
-) -> tuple[str, bool]:
-    started, parts, reason = time.monotonic(), [], None
-    try:
-        chunks = client.chat(prompt.messages, output_tokens, max_thinking=thinking)
-        # Closing the stream makes LM Studio stop working after Ctrl-C.
-        with closing(chunks):
-            for chunk in chunks:
-                if chunk.kind == "end":
-                    reason = chunk.finish_reason
-                elif chunk.kind == "text":
-                    parts.append(chunk.text)
-                doing = "Writing a fix" if parts else "Thinking"
-                status(f"{doing}, {int(time.monotonic() - started)} s (Ctrl-C to cancel)")
-    finally:
-        status("")
-    return "".join(parts), reason == "length"
-
-
-def fix(
+def open_case(
     tester: Tester,
     before: Run,
     test: Result,
@@ -267,36 +313,17 @@ def fix(
     note: Note,
     status: Note,
     approve: Callable[[Attempt], bool],
-) -> Attempt:
-    """Look for a fix, and try once more with more thinking if the first one does not work."""
-    context = client.context_tokens()
+) -> Case:
+    """Find the code behind a failing test."""
+    context = client.context_tokens()  # first, because it fails if the model is not ready
     failure, ran = investigate(tester, test, queries)
-    output = output_limit(context, config.model.max_output_tokens)
-    most = config.changes.max_prompt_tokens
-    prompt = prepare(
-        failure, ran, queries, prompt_budget(context, config.model.max_output_tokens, most)
+    budget = prompt_budget(
+        context, config.model.max_output_tokens, config.changes.max_prompt_tokens
     )
+    prompt = prepare(failure, ran, queries, budget)
     left_out = f", {len(prompt.left_out)} did not fit" if prompt.left_out else ""
     note(
         f"Sending {len(prompt.shown)} pieces of code that the test ran{left_out} "
         f"(about {prompt.tokens:,} tokens) to {config.model.name}"
     )
-    limits = (config.changes.first_thinking_tokens, config.changes.second_thinking_tokens)
-    attempts: list[Attempt] = []
-    for thinking in dict.fromkeys(limits):
-        if attempts:
-            note(f"This did not work: {attempts[-1].problem}")
-            note("Starting again, with more thinking. This can take a minute")
-        try:
-            result = attempt(
-                tester, before, test.id, prompt, client, output, thinking, note, status, approve
-            )
-        except ModelError:
-            if not attempts:
-                raise
-            break  # keep what the first attempt found
-        attempts.append(result)
-        if result.problem is None:
-            return result
-    # One that could at least be tested says more than one that could not.
-    return next((item for item in reversed(attempts) if item.changes), attempts[-1])
+    return Case(tester, before, test.id, prompt, client, config, note, status, approve)

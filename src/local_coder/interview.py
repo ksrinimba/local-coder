@@ -6,9 +6,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol, TypeVar
-
-import questionary
 
 from local_coder import guess, report
 from local_coder.config import Config
@@ -21,44 +18,16 @@ from local_coder.console import (
     open_workspace,
     read_question,
 )
+from local_coder.fixing import last_change
 from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import Node
 from local_coder.intent import Reading
+from local_coder.prompts import Prompts
+from local_coder.repair import Repair, undo_change
 from local_coder.session import Session, Turn, recent_projects, saved_sessions
+from local_coder.workspace_copy import can_undo
 
-T = TypeVar("T")
 KEPT_CODE = 4  # pieces of code that a follow-up question keeps from the answer before
-
-
-class Prompts(Protocol):
-    """How the interview asks. Ctrl-C raises KeyboardInterrupt."""
-
-    def select(self, message: str, options: Sequence[tuple[str, T]]) -> T: ...
-
-    def text(self, message: str) -> str: ...
-
-    def pick(self, message: str, names: Sequence[str]) -> str:
-        """Ask for one of many names, or "" to go back."""
-        ...
-
-
-class TerminalPrompts:
-    def select(self, message: str, options: Sequence[tuple[str, T]]) -> T:
-        choices = [
-            questionary.Choice(label, value=number) for number, (label, _) in enumerate(options)
-        ]
-        return options[questionary.select(message, choices=choices).unsafe_ask()][1]
-
-    def text(self, message: str) -> str:
-        return questionary.text(message).unsafe_ask().strip()
-
-    def pick(self, message: str, names: Sequence[str]) -> str:
-        known = set(names)
-        return questionary.autocomplete(
-            f"{message} (type part of it, or Enter to go back)",
-            choices=list(names),
-            validate=lambda name: not name or name in known or "Choose one from the list",
-        ).unsafe_ask()
 
 
 @dataclass(frozen=True)
@@ -68,11 +37,14 @@ class Request:
 
 
 class Interview:
-    def __init__(self, prompts: Prompts, config: Config, graph_dir: Path, session_dir: Path):
+    def __init__(
+        self, prompts: Prompts, config: Config, graph_dir: Path, session_dir: Path, home: Path
+    ):
         self.prompts = prompts
         self.config = config
         self.graph_dir = graph_dir
         self.session_dir = session_dir
+        self.home = home
 
     def run(self, folder: Path | None = None) -> None:
         """Talk about one project after another until the user quits."""
@@ -89,7 +61,7 @@ class Interview:
                         print(f"No Python files found in {workspace.project.root}.")
                     else:
                         session = session or Session.new(self.session_dir, workspace.project.root)
-                        if not Conversation(self.prompts, workspace, session).run():
+                        if not Conversation(self.prompts, workspace, session, self.home).run():
                             return
             except WorkspaceError as exc:
                 print(exc)
@@ -120,11 +92,15 @@ class Interview:
 class Conversation:
     """Questions and answers about one project."""
 
-    def __init__(self, prompts: Prompts, workspace: Workspace, session: Session):
+    def __init__(self, prompts: Prompts, workspace: Workspace, session: Session, home: Path):
         self.prompts = prompts
         self.workspace = workspace
-        self.queries: CodeQueries = workspace.queries
         self.session = session
+        self.home = home
+
+    @property
+    def queries(self) -> CodeQueries:
+        return self.workspace.queries  # replaced when the project changes
 
     def run(self) -> bool:
         """Talk until the user leaves. True if they want another project."""
@@ -152,17 +128,27 @@ class Conversation:
     # Choosing a question
 
     def _choose_question(self) -> Request | str:
-        kind = self.prompts.select(
-            "What would you like to know?",
-            [
-                ("Overview of the whole project", "overview"),
-                ("About a file", "file"),
-                ("About a function or class", "symbol"),
-                ("Ask in your own words", "ask"),
-                ("Choose another project", "switch"),
-                ("Quit", "quit"),
-            ],
-        )
+        applied = last_change(self.workspace.project, self.home)
+        if applied and not can_undo(applied):  # its files were edited since
+            applied = None
+        options = [
+            ("Overview of the whole project", "overview"),
+            ("About a file", "file"),
+            ("About a function or class", "symbol"),
+            ("Ask in your own words", "ask"),
+            ("Fix a failing test", "fix"),
+        ]
+        if applied:
+            names = _short(", ".join(file.path for file in applied.files))
+            options.append((f"Undo the fix to {names} ({_ago(applied.created)})", "undo"))
+        options += [("Choose another project", "switch"), ("Quit", "quit")]
+        kind = self.prompts.select("What would you like to do?", options)
+        if kind == "fix":
+            Repair(self.prompts, self.workspace, self.home).run()
+            return "new"
+        if kind == "undo":
+            undo_change(applied, self.workspace)
+            return "new"
         if kind == "overview":
             return Request(Reading("overview", ""), False)
         if kind in ("file", "symbol"):

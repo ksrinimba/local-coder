@@ -16,8 +16,15 @@ from local_coder.model import ModelError
 from local_coder.project import Project
 from local_coder.report import printable
 from local_coder.testing import Result, Run, RunError, can_confine, find_python
-from local_coder.workflows.debug import Attempt, DebugError, Tester, fix, run_all
-from local_coder.workspace_copy import ChangeError, apply, is_applied, saved_changes, undo
+from local_coder.workflows.debug import Attempt, Case, DebugError, Tester, open_case, run_all
+from local_coder.workspace_copy import (
+    ChangeError,
+    SavedChange,
+    apply,
+    is_applied,
+    saved_changes,
+    undo,
+)
 
 MAX_LISTED = 20
 
@@ -27,6 +34,10 @@ Ask = Callable[[str], str | None]
 
 class FixError(Exception):
     """Something the user has to change first."""
+
+
+# Everything that can go wrong while fixing, with a message for the user.
+PROBLEMS = (FixError, DebugError, RunError, ChangeError, ModelError, OSError)
 
 
 def ask_in_terminal(question: str) -> str | None:
@@ -104,14 +115,14 @@ def fix_test(
     """Find a fix for a failing test, and apply it if the user agrees. Returns an exit status."""
     try:
         return _fix_test(name, workspace, python, home, ask)
-    except (FixError, DebugError, RunError, ChangeError, ModelError, OSError) as exc:
+    except PROBLEMS as exc:
         print(printable(str(exc)), file=sys.stderr)
         return 1
 
 
-def _fix_test(name: str, workspace: Workspace, python: str | None, home: Path, ask: Ask) -> int:
-    project, config = workspace.project, workspace.config
-    chosen = choose_python(project, python, home / "test-pythons.json", ask)
+def make_tester(workspace: Workspace, python: str | None, home: Path, ask: Ask) -> Tester | None:
+    """Settle how to run the project's tests. None if the user does not agree."""
+    chosen = choose_python(workspace.project, python, home / "test-pythons.json", ask)
     confined = can_confine()
     if not confined:
         print(
@@ -119,40 +130,51 @@ def _fix_test(name: str, workspace: Workspace, python: str | None, home: Path, a
             "use the network. You will be asked before any code from the model runs."
         )
         if not _yes("Run the project's tests like this?", ask):
-            return 1
-    tester = Tester(project, chosen, config.changes.test_timeout_seconds, confined)
+            return None
+    return Tester(
+        workspace.project, chosen, workspace.config.changes.test_timeout_seconds, confined
+    )
+
+
+def run_and_count(tester: Tester) -> Run:
     show_note("Running all tests in a copy of the project")
-    before = run_all(tester)
-    if before.problem:
-        print(printable(before.output[-3000:]))
-        raise FixError(before.problem)
-    print(f"{len(before.results):,} tests, {len(before.failures):,} failing\n")
+    run = run_all(tester)
+    if run.problem:
+        print(printable(run.output[-3000:]))
+        raise FixError(run.problem)
+    print(f"{len(run.results):,} tests, {len(run.failures):,} failing\n")
+    return run
+
+
+def start_case(tester: Tester, before: Run, test: Result, workspace: Workspace, ask: Ask) -> Case:
+    def approve(proposed: Attempt) -> bool:
+        show_change(proposed)
+        return _yes("\nRun the tests with this change?", ask)
+
+    print(f"Fixing {printable(test.id)}")
+    return open_case(
+        tester, before, test, workspace.queries, workspace.client, workspace.config,
+        show_note, show_status, approve,
+    )  # fmt: skip
+
+
+def _fix_test(name: str, workspace: Workspace, python: str | None, home: Path, ask: Ask) -> int:
+    tester = make_tester(workspace, python, home, ask)
+    if tester is None:
+        return 1
+    before = run_and_count(tester)
     test = _pick(name, before, ask)
     if test is None:
         return 0 if not before.failures else 1
-    print(f"Fixing {printable(test.id)}")
-
-    def approve(proposed: Attempt) -> bool:
-        _show(proposed)
-        return _yes("\nRun the tests with this change?", ask)
-
-    found = fix(
-        tester, before, test, workspace.queries, workspace.client, config,
-        show_note, show_status, approve,
-    )  # fmt: skip
-    print()
-    _show(found)
+    found = start_case(tester, before, test, workspace, ask).solve()
+    show_result(found)
     if found.problem:
-        print(f"\nNOT WORKING, so it cannot be applied. {printable(found.problem)}")
         return 1
-    print("\nThis works: the test passes, and so do all tests that passed before.")
-    if found.still_failing:
-        print(f"Still failing: {_listed(found.still_failing)}")
     names = ", ".join(change.path for change in found.changes)
     if not _yes(f"\nChange {printable(names)} in your project?", ask):
         print("Nothing was changed.")
         return 0
-    apply(project, found.changes, home / "changes")
+    apply(workspace.project, found.changes, home / "changes")
     print("Applied. To go back: local-coder --undo")
     return 0
 
@@ -193,7 +215,18 @@ def _listed(names: list[str]) -> str:
     return printable("".join(f"\n  {name}" for name in names[:MAX_LISTED]) + more)
 
 
-def _show(found: Attempt) -> None:
+def show_result(found: Attempt) -> None:
+    print()
+    show_change(found)
+    if found.problem:
+        print(f"\nNOT WORKING, so it cannot be applied. {printable(found.problem)}")
+        return
+    print("\nThis works: the test passes, and so do all tests that passed before.")
+    if found.still_failing:
+        print(f"Still failing: {_listed(found.still_failing)}")
+
+
+def show_change(found: Attempt) -> None:
     if found.cause:
         print(f"Cause, according to the model:\n{printable(found.cause)}\n")
     if not found.changes:
@@ -205,22 +238,27 @@ def _show(found: Attempt) -> None:
         print(text)
 
 
+def last_change(project: Project, home: Path) -> SavedChange | None:
+    """The latest change that is still in the project."""
+    return next(
+        (item for item in saved_changes(home / "changes", project) if is_applied(item)), None
+    )
+
+
 def undo_last(folder: Path, home: Path, ask: Ask = ask_in_terminal) -> int:
     """Undo the latest change that is still in the project."""
-    project = Project(folder)
-    for saved in saved_changes(home / "changes", project):
-        if not is_applied(saved):
-            continue
-        names = ", ".join(file.path for file in saved.files)
-        if not _yes(f"Undo the change of {saved.created:%Y-%m-%d %H:%M} to {names}?", ask):
-            print("Nothing was changed.")
-            return 1
-        try:
-            undo(saved)
-        except ChangeError as exc:
-            print(exc, file=sys.stderr)
-            return 1
-        print("Undone.")
+    saved = last_change(Project(folder), home)
+    if saved is None:
+        print("There is no change to undo.")
         return 0
-    print("There is no change to undo.")
+    names = ", ".join(file.path for file in saved.files)
+    if not _yes(f"Undo the change of {saved.created:%Y-%m-%d %H:%M} to {names}?", ask):
+        print("Nothing was changed.")
+        return 1
+    try:
+        undo(saved)
+    except ChangeError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print("Undone.")
     return 0

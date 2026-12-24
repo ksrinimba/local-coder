@@ -49,9 +49,14 @@ Tests     Confirm the test command, once for each project
 Pick      Run the tests, then choose a failure
 Work      Find code -> propose -> run in a copy, with progress
 Result    Cause, diff and test results
-Next      Apply / Try again with more thinking / Tell it what is wrong / Show the code sent / Discard
-Applied   Undo / Next failure / Done
+Next      Apply / Try again with more thinking / Tell it what is wrong / Show what was sent / Discard
+Applied   Fix another / Undo / Done
 ```
+
+"Try again" raises the thinking limit from 512 to 2,048, and then removes it. A remark is sent with the
+proposal that it is about, and earlier remarks are kept. A proposal that works stays available if a later
+one does not. The main menu offers Undo as long as the changed files were not edited since. Fixes are not
+part of the saved conversation, so follow-up questions do not know about them.
 
 If no test fails, it says so. Bugs without a failing test come later: see "Open question".
 
@@ -134,6 +139,8 @@ Built after the benchmark, and not measured yet.
 ```
 workspace_copy.py    the copy, applying changes, undo
 fixing.py            the --fix and --undo commands: ask, show, apply
+repair.py            the same in the interview, with several tries
+prompts.py           menus and questions in the terminal
 testing.py           run pytest, confined, and read the results
 trace_plugin/        the pytest plugin that records which functions ran
 edits.py             read and check search/replace blocks, make diffs
@@ -159,7 +166,7 @@ benchmark decides whether switching is worth it.
 1. Copy, apply and undo, without a model. *(built: `workspace_copy.py`)*
 2. Run tests confined, read the results, and record which functions ran. *(built: `testing.py`)*
 3. Edits and the Debug workflow as `local-coder --fix TEST`, and `--undo`. *(built)*
-4. Debug in the interview.
+4. Debug in the interview. *(built)*
 5. Benchmark: 15-20 bugs, in several projects, some spanning functions. Run it again for each change
    of prompt or model.
 6. Add feature.

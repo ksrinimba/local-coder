@@ -25,9 +25,10 @@ from local_coder.graph.indexer import refresh
 from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, graph_path
 from local_coder.intent import Reading
-from local_coder.interview import Interview, TerminalPrompts
+from local_coder.interview import Interview
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
 from local_coder.project import Project, ProjectError
+from local_coder.prompts import TerminalPrompts
 
 HOME = DEFAULT_CONFIG_PATH.parent
 GRAPH_DIR = DEFAULT_CONFIG_PATH.parent / "graphs"
@@ -285,7 +286,7 @@ def interview(folder: Path | None, config: Config) -> int:
         print("The interview needs a terminal. See --help for questions as flags.", file=sys.stderr)
         return 2
     try:
-        Interview(TerminalPrompts(), config, GRAPH_DIR, SESSION_DIR).run(folder)
+        Interview(TerminalPrompts(), config, GRAPH_DIR, SESSION_DIR, HOME).run(folder)
     except (KeyboardInterrupt, EOFError):
         return 130
     return 0

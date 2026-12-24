@@ -223,6 +223,21 @@ def is_applied(saved: SavedChange) -> bool:
     return False
 
 
+def can_undo(saved: SavedChange) -> bool:
+    """Whether undoing would work and do something."""
+    found = False
+    for file in saved.files:
+        try:
+            content = _read(saved.project, file.path)
+        except ChangeError:
+            return False
+        now = _hash(content) if content is not None else None
+        if now not in (file.before, file.after):
+            return False
+        found = found or now == file.after
+    return found
+
+
 def _restore(saved: SavedChange) -> bool:
     """Restore the files that still have the change. Returns whether there were any."""
     changed = []

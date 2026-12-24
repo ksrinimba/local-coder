@@ -87,7 +87,8 @@ def talk(make_project, tmp_path, monkeypatch):
             monkeypatch.setattr(ModelClient, "resolve", lambda self: info)
             monkeypatch.setattr(ModelClient, "_stream", stream)
         prompts = ScriptedPrompts(*replies)
-        Interview(prompts, Config(), tmp_path / "graphs", tmp_path / "sessions").run(folder)
+        folders = [tmp_path / name for name in ("graphs", "sessions", "home")]
+        Interview(prompts, Config(), *folders).run(folder)
         assert not prompts.replies and not left
         return prompts
 

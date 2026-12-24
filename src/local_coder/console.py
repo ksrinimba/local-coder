@@ -36,7 +36,7 @@ class WorkspaceError(Exception):
     """A project could not be opened or indexed."""
 
 
-@dataclass(frozen=True)
+@dataclass
 class Workspace:
     """Everything needed to answer questions about one project."""
 
@@ -45,6 +45,12 @@ class Workspace:
     client: ModelClient
     config: Config
     embedder: Embedder | None
+    graph: CodeGraph
+
+    def refresh(self) -> None:
+        """Bring the code graph up to date after files changed."""
+        refresh(self.project, self.graph)
+        self.queries = CodeQueries(self.graph, self.project)
 
 
 @dataclass
@@ -79,7 +85,7 @@ def open_workspace(folder: Path, config: Config, graph_dir: Path) -> Iterator[Wo
             )
         model = config.understand.intent_model
         embedder = Embedder(client, model, graph, show_progress) if model else None
-        yield Workspace(project, queries, client, config, embedder)
+        yield Workspace(project, queries, client, config, embedder, graph)
 
 
 def show_progress(stage: str, done: int, total: int, unit: str = "files") -> None:

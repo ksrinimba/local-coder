@@ -71,7 +71,7 @@ def fix(make_project, tmp_path, monkeypatch, capsys):
         refresh(project, graph)
         client, answers = FakeModelClient(replies), list(typed)
         workspace = Workspace(
-            project, CodeQueries(graph, project), client, config or Config(), None
+            project, CodeQueries(graph, project), client, config or Config(), None, graph
         )
 
         def ask(question):

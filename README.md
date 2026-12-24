@@ -90,6 +90,10 @@ ruff check . && ruff format .
 
 ### Fix a failing test
 
+Choose "Fix a failing test" in the interview. After a proposal, you can apply it, let the model think
+longer, or tell it what is wrong in your own words. The same is possible with flags, without the
+conversation:
+
 ```bash
 local-coder --fix                # choose from the failing tests
 local-coder --fix test_total     # or give a part of the name

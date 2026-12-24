@@ -132,8 +132,9 @@ def test_how_does_it_work_goes_to_the_model(talk, capsys):
 
 
 def test_follow_up_knows_the_conversation(talk):
-    talk("Ask in your own", "why does middle exist?", "Ask a follow-up", "and is that good?",
-         "Quit", model=[["To call low."], ["Yes."]])  # fmt: skip
+    talk("Ask in your own", "why does middle exist?", "Ask the model",
+         "Ask a follow-up", "and is that good?", "Quit",
+         model=[["To call low."], ["Yes."]])  # fmt: skip
     first, second = talk.requests
     assert "Earlier in this conversation" not in first
     assert "Question: why does middle exist?\nAnswer: To call low." in second
@@ -151,6 +152,20 @@ def test_follow_up_answered_by_the_graph(talk, capsys):
     assert "top  calls it" in capsys.readouterr().out
 
 
+def test_follow_up_that_names_code_gets_suggestions(talk, capsys):
+    prompts = talk("Overview", "Ask a follow-up", "what about Box methods, then",
+                   "Who calls the methods of app.Box", "Quit")  # fmt: skip
+    assert prompts.offered[-2][-1] == "Ask the model instead (slower)"
+    assert "No uses found outside tests: save, size" in capsys.readouterr().out
+
+
+def test_shown_code_is_not_saved(talk, capsys):
+    talk("About a function", "Box.save", "Show its code", "Quit")
+    assert "def save(self): ..." in capsys.readouterr().out
+    [session] = saved_sessions(talk.sessions)
+    assert session.turns[0].answer == "Box.save  (app.py:5)"
+
+
 def test_explain_a_graph_answer(talk):
     prompts = talk("About a function", "middle", "Who uses it", "Let the model explain", "Quit",
                    model=[["Only top."]])  # fmt: skip
@@ -159,7 +174,7 @@ def test_explain_a_graph_answer(talk):
 
 
 def test_failed_answer_can_be_tried_again(talk, capsys):
-    talk("Ask in your own", "why does top exist?", "Try again", "Quit",
+    talk("Ask in your own", "why does top exist?", "Ask the model", "Try again", "Quit",
          model=[["Half", ModelError("Lost it")], ["Whole."]])  # fmt: skip
     output = capsys.readouterr().out
     assert "[This answer is incomplete.]" in output and "Whole." in output
@@ -169,8 +184,8 @@ def test_failed_answer_can_be_tried_again(talk, capsys):
 
 
 def test_think_longer_replaces_the_answer(talk):
-    prompts = talk("Ask in your own", "why does top exist?", "Think longer", "Quit",
-                   model=[["Quick."], ["Thorough."]])  # fmt: skip
+    prompts = talk("Ask in your own", "why does top exist?", "Ask the model", "Think longer",
+                   "Quit", model=[["Quick."], ["Thorough."]])  # fmt: skip
     assert talk.limits == [512, 0]
     assert talk.requests[0] == talk.requests[1]
     [session] = saved_sessions(talk.sessions)
@@ -179,7 +194,7 @@ def test_think_longer_replaces_the_answer(talk):
 
 
 def test_think_longer_keeps_the_answer_if_cancelled(talk, capsys):
-    talk("Ask in your own", "why does top exist?", "Think longer", "Quit",
+    talk("Ask in your own", "why does top exist?", "Ask the model", "Think longer", "Quit",
          model=[["Quick."], ["Half", KeyboardInterrupt()]])  # fmt: skip
     assert "The answer before this one is kept." in capsys.readouterr().out
     [session] = saved_sessions(talk.sessions)
@@ -187,29 +202,43 @@ def test_think_longer_keeps_the_answer_if_cancelled(talk, capsys):
 
 
 def test_only_follow_ups_are_repeated_with_the_conversation(talk):
-    talk("Ask in your own", "why does low exist?", "Ask something new", "Ask in your own",
-         "why does top exist?", "Think longer", "Ask a follow-up", "is it good?", "Think longer",
-         "Quit", model=[["A"], ["B"], ["C"], ["D"], ["E"]])  # fmt: skip
+    talk("Ask in your own", "why does low exist?", "Ask the model",
+         "Ask something new", "Ask in your own", "why does top exist?", "Ask the model",
+         "Think longer", "Ask a follow-up", "is it good?", "Think longer", "Quit",
+         model=[["A"], ["B"], ["C"], ["D"], ["E"]])  # fmt: skip
     earlier = ["Earlier in this conversation" in request for request in talk.requests]
     assert earlier == [False, False, False, True, True]
     assert talk.requests[3] == talk.requests[4]
 
 
 def test_cancelling_an_answer_returns_to_the_menu(talk, capsys):
-    talk("Ask in your own", "why does top exist?", "Quit", model=[["Half", KeyboardInterrupt()]])
+    talk(
+        "Ask in your own",
+        "why does top exist?",
+        "Ask the model",
+        "Quit",
+        model=[["Half", KeyboardInterrupt()]],
+    )
     assert "Cancelled." in capsys.readouterr().err
 
 
 def test_server_down_still_offers_other_questions(talk, capsys):
-    talk("Ask in your own", "why does top exist?", "Ask something new", "Overview", "Quit")
+    talk(
+        "Ask in your own",
+        "why does top exist?",
+        "Ask the model",
+        "Ask something new",
+        "Overview",
+        "Quit",
+    )
     captured = capsys.readouterr()
     assert "No model is set" in captured.err or "Could not reach it" in captured.err
     assert "2 Python files" in captured.out
 
 
 def test_misspelt_and_empty_questions_return_to_the_menu(talk, capsys):
-    talk("Ask in your own", "who calls midle()?", "Ask in your own", "", "Quit")
-    assert "Did you mean: middle" in capsys.readouterr().out
+    talk("Ask in your own", "who calls xyz()?", "Ask in your own", "", "Quit")
+    assert "Nothing in the project is named 'xyz'" in capsys.readouterr().out
     assert saved_sessions(talk.sessions) == []
 
 

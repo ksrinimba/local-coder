@@ -110,6 +110,11 @@ EXAMPLES = {
         "how does it decide what to do next?",
     ),
 }
+# After these, an everyday word is a verb or an adjective, not a name of code.
+_NOT_A_NAME = re.compile(
+    r"\b(?:be|being|been|to|not|cannot|can|could|will|would|it|i|we|you|they|gets?|got) $",
+    re.IGNORECASE,
+)
 NAMES_NEEDED = {"uses": 1, "calls": 1, "path": 2, "path back": 2, "overview": 0}
 
 
@@ -197,6 +202,8 @@ def _mask_names(text: str, queries: CodeQueries) -> tuple[str, tuple[tuple[Node,
             after = text[match.end() :]
             if not re.match(r" (?:function|method|class|module)\b", after, re.IGNORECASE):
                 return match[0]  # "the path"
+        if plain and _NOT_A_NAME.search(text[: match.start()]):
+            return match[0]  # "being read"
         try:
             found = tuple(queries.find(name))
         except AmbiguousName:

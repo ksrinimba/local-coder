@@ -10,8 +10,10 @@ from typing import Protocol, TypeVar
 
 import questionary
 
+from local_coder import report
 from local_coder.config import Config
 from local_coder.console import (
+    ASK_MODEL,
     Workspace,
     WorkspaceError,
     answer_from_graph,
@@ -180,6 +182,7 @@ class Conversation:
             ("Who uses it, and what might break if it changes?", "uses"),
             ("Which tests reach it?", "tests"),
             ("What does it call and use?", "calls"),
+            ("Show its contents" if kind == "file" else "Show its code", "show"),
         ]
         if kind == "symbol":
             options.append(("How does it reach something else?", "path"))
@@ -213,14 +216,18 @@ class Conversation:
         return choices.get(picked)
 
     def _read(self, text: str, follow_up: bool = False) -> Request | None:
-        def choose(message: str, options: Sequence[str], certain: bool) -> int | str:
+        def choose(
+            message: str, options: Sequence[str], certain: bool, for_model: bool
+        ) -> int | str:
             choices: list[tuple[str, int | str]] = [
                 (option, number) for number, option in enumerate(options)
             ]
-            return self.prompts.select(message, [*choices, ("No, ask the model instead", "model")])
+            model: tuple[str, int | str] = (ASK_MODEL, "model")
+            choices = [model, *choices] if for_model else [*choices, model]
+            return self.prompts.select(message, choices)
 
         try:
-            reading = read_question(text, self.workspace, choose, suggest=not follow_up)
+            reading = read_question(text, self.workspace, choose, follow_up=follow_up)
         except NameNotFound as exc:
             print(exc)
             return None
@@ -236,6 +243,8 @@ class Conversation:
         text = answer_from_graph(reading, self.workspace)
         print(f"\n{text}\n")
         question = reading.text or reading.question(self.queries)
+        if reading.intent == "show":  # source is never saved, because it may change
+            text = report.location(list(reading.targets[0]))
         self._add(Turn.of(reading, question, text, by_model=False))
 
     def _ask_model(self, reading: Reading, before: list[Turn], think_longer: bool = False) -> Turn:

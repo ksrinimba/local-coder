@@ -192,25 +192,39 @@ def test_ask_offers_suggestions(ask, monkeypatch, capsys):
 def test_ask_says_when_the_model_is_used(ask, answers, monkeypatch, capsys):
     monkeypatch.setattr(meaning, "suggest", None)  # not consulted for a clear case
     answers(Chunk("thinking", "hmm"), Chunk("text", "See a.py:1"), Chunk("text", "."), END)
-    assert ask("why does low exist?") == 0
+    assert ask("why does low exist?", "") == 0
     output = capsys.readouterr().out
-    assert "cannot answer this question, so the model will" in output
     assert output.endswith("See a.py:1.\n") and "hmm" not in output
+
+
+def test_ask_without_names_goes_to_the_model(ask, answers, monkeypatch, capsys):
+    answers(Chunk("text", "Because."), END)
+    assert ask("why is it like this?") == 0
+    assert "matches no question about the code graph" in capsys.readouterr().out
+    assert ask("model: why does low exist?") == 0  # no menu
+    assert "Because." in capsys.readouterr().out
+    assert ask("why does low exist?", terminal=False) == 0
+    assert "Because." in capsys.readouterr().out
+
+
+def test_show(ask, capsys):
+    assert ask("show me the code of low", "") == 0
+    assert "low  (a.py:1)" in capsys.readouterr().out
 
 
 def test_explain_warns_about_wrong_references(ask, answers, capsys):
     answers(Chunk("text", "\x1b[31mSee a.py:77."), END)
-    assert ask("why does low exist?") == 0
+    assert ask("why does low exist?", "") == 0
     output = capsys.readouterr().out
     assert "a.py:77: no such lines in that file" in output and "\x1b" not in output
 
 
 def test_explain_reports_unfinished_answers(ask, answers, capsys):
     answers(Chunk("text", "Partly"), Chunk("end", finish_reason="length"))
-    assert ask("why does low exist?") == 0
+    assert ask("why does low exist?", "") == 0
     assert "cut off" in capsys.readouterr().out
     answers(Chunk("text", "Partly"), ModelError("Lost the connection"))
-    assert ask("why does low exist?") == 1
+    assert ask("why does low exist?", "") == 1
     captured = capsys.readouterr()
     assert "Partly" in captured.out and "incomplete" in captured.out
     assert "Lost the connection" in captured.err
@@ -235,8 +249,10 @@ def test_ask_without_the_embedding_model(ask, capsys):
 
 
 def test_ask_about_a_misspelt_name(ask, capsys):
-    assert ask("who calls midle()?") == 1
-    assert "Did you mean: middle" in capsys.readouterr().err
+    assert ask("who calls midle()?", "1") == 0
+    assert "Who uses a.middle" in capsys.readouterr().out
+    assert ask("who calls nothing_like_it()?") == 1
+    assert "Nothing in the project is named" in capsys.readouterr().err
 
 
 LISTED, COUNTED = "Tests that reach it\n  test_low", "Tests: reached from 1 place in test files"

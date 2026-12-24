@@ -11,6 +11,7 @@ from pathlib import Path
 from local_coder import __version__
 from local_coder.config import DEFAULT_CONFIG_PATH, Config, ConfigError, create_if_missing, load
 from local_coder.console import (
+    ASK_MODEL,
     WorkspaceError,
     answer_from_graph,
     explain,
@@ -73,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     question.add_argument(
         "--path", nargs=2, metavar=("FROM", "TO"), help="how does one function reach another?"
     )
+    question.add_argument("--show", metavar="NAME", help="show its code")
     question.add_argument("--search", metavar="TEXT", help="find code by name or description")
     group.add_argument(
         "--explain", action="store_true", help="also let the model explain the answer"
@@ -203,20 +205,29 @@ def answer(args: argparse.Namespace, config: Config) -> int:
     return 0
 
 
-def choose_by_number(message: str, options: Sequence[str], certain: bool) -> int | str | None:
-    """Let the user choose. Without a terminal, only a certain reading is accepted."""
+def choose_by_number(
+    message: str, options: Sequence[str], certain: bool, for_model: bool
+) -> int | str | None:
+    """Let the user choose. Without a terminal, only a clear question is accepted."""
     print(message)
     for number, option in enumerate(options, 1):
         print(f"  {number}  {option}")
-    print("  m  No, ask the model instead")
+    print(f"  m  {ASK_MODEL}")
     if not sys.stdin.isatty():
         if certain:
             print()
             return 0
-        print("\nThere is no terminal to choose in. Ask again using one of the wordings above.")
+        if for_model:
+            print()
+            return "model"
+        print(
+            "\nThere is no terminal to choose in. Ask again using one of the wordings above, "
+            'or start with "model:" to ask the model.'
+        )
         return None
+    default = "m" if for_model else "1"
     while True:
-        choice = input("Choose [1]: ").strip().lower() or "1"
+        choice = input(f"Choose [{default}]: ").strip().lower() or default
         if choice == "m":
             return "model"
         if choice in map(str, range(1, len(options) + 1)):
@@ -234,6 +245,7 @@ def _reading_from_flags(args: argparse.Namespace, queries: CodeQueries) -> Readi
         for intent, names in (
             ("uses", [args.uses]),
             ("calls", [args.calls]),
+            ("show", [args.show]),
             ("path", args.path or [None]),
         )
         if names[0]
@@ -271,7 +283,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Config   {'created' if created else 'ok     '} {path}")
     if args.index:
         return index(args.index)
-    if args.ask or args.overview or args.uses or args.calls or args.path or args.search:
+    if any((args.ask, args.overview, args.uses, args.calls, args.path, args.show, args.search)):
         try:
             return answer(args, config)
         except (KeyboardInterrupt, EOFError):

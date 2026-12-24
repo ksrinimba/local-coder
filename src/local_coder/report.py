@@ -7,6 +7,7 @@ from local_coder.graph.queries import Calls, CodeQueries, Link, Match, Overview,
 from local_coder.graph.store import Edge, Node
 
 MAX_ROWS = 40
+MAX_SOURCE_LINES = 300
 USED_BY = {
     "calls": "calls it",
     "inherits": "inherits from it",
@@ -104,6 +105,48 @@ def uses(queries: CodeQueries, targets: list[Node], result: Uses, show_tests: bo
     lines += _untraced("Calls with this name that could not be traced", result.possible, queries)
     lines += ["", "Uses through fixtures, plugins or getattr() may be missing."]
     return "\n".join(lines)
+
+
+def methods(queries: CodeQueries, targets: list[Node]) -> str:
+    """Who uses each method of a class, or each function of a module, outside of tests."""
+    rows, unused = [], []
+    inside = queries.methods(targets)
+    for method in inside:
+        links = queries.uses([method], 1).direct_and_indirect
+        for number, link in enumerate(links):
+            how = USED_BY[link.kind] + ("" if link.sure else " (possibly)")
+            place = f"{link.node.file}:{link.line}"
+            rows.append(("" if number else method.name, _name(link.node), how, place))
+        if not links:
+            unused.append(method.name)
+    lines = _heading(targets) + _section("Its methods are used directly by", rows)
+    if not inside:
+        lines += ["", "It defines no functions or methods."]
+    if unused:
+        lines += ["", f"No uses found outside tests: {', '.join(unused)}"]
+    return "\n".join([*lines, "", "Uses through fixtures, plugins or getattr() may be missing."])
+
+
+def show(queries: CodeQueries, targets: list[Node]) -> str:
+    """The source, or the contents of a file."""
+    lines = []
+    for node in targets:
+        if node.kind == "module":
+            rows = [
+                (_place(child), child.signature or child.name) for child in queries.contents(node)
+            ]
+            lines += [*_heading([node]), *_section("Contents", rows), ""]
+            continue
+        source = queries.source(node).split("\n")
+        lines += [f"{_name(node)}  ({_place(node)})", ""]
+        lines += [
+            f"{number:5}  {line}".rstrip()
+            for number, line in enumerate(source[:MAX_SOURCE_LINES], node.start_line)
+        ]
+        if len(source) > MAX_SOURCE_LINES:
+            lines.append(f"  ... and {len(source) - MAX_SOURCE_LINES:,} more lines")
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def calls(queries: CodeQueries, targets: list[Node], result: Calls) -> str:

@@ -57,15 +57,19 @@ local-coder --overview
 local-coder --uses Cart.pay      # who uses it, and what might break?
 local-coder --calls Cart.pay     # what does it call and use?
 local-coder --path main Cart.pay
+local-coder --show Cart.pay
 local-coder --search "how are discounts applied?"
 ```
 
-`--ask` shows how it understood the question and waits for a yes. Questions the code graph cannot
-answer, such as "why does clip exist?", go to the model, which gets the relevant code and cites the
-lines it used. Add `--explain` to any other question to have the model explain the answer. With `text-embedding-nomic-embed-text-v1.5` loaded in LM Studio, it also
-suggests readings for unusual wordings, and `--search` works by meaning. The first search of a
-project then takes longer (about 30 seconds for pytest). Without that model, only common wordings
-are recognised and `--search` matches words.
+If a question names code in the project, the app suggests questions it can answer at once from the code
+graph, such as "Show the code of Prompt" or "Who calls the methods of Prompt?". The model takes about
+20 seconds, so it only answers if you choose it or if nothing is found. Start a question with `model:`
+to skip the suggestions. The model gets the relevant code and cites the lines it used. Add `--explain`
+to any other flag to have it explain the answer.
+
+With `text-embedding-nomic-embed-text-v1.5` loaded in LM Studio, `--search` works by meaning, and
+questions that name no code can get suggestions too. The first search of a project then takes longer
+(about 30 seconds for pytest). Without that model, `--search` matches words.
 
 The model may think for 512 tokens before it answers (`max_thinking_tokens` in the config file). For a
 hard question, choose "Think longer" in the interview or add `--max-thinking-tokens 0`.

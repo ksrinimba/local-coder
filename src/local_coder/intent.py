@@ -11,7 +11,9 @@ from typing import Literal
 from local_coder.graph.queries import AmbiguousName, CodeQueries, NameNotFound
 from local_coder.graph.store import Node
 
-Intent = Literal["overview", "uses", "calls", "path", "search", "open"]  # open: needs the model
+Intent = Literal[
+    "overview", "uses", "methods", "calls", "path", "show", "search", "open"  # open: for the model
+]
 
 
 @dataclass(frozen=True)
@@ -32,7 +34,9 @@ class Reading:
         return {
             "overview": "What is in this project, and how is it structured?",
             "uses": "Who uses {}, and what might break if it changes?",
+            "methods": "Who calls the methods of {}?",
             "calls": "What does {} call and use?",
+            "show": "Show the code of {}",
             "path": "How does {} reach {}?",
             "search": "Which code best matches: {}",
             "open": "{}",
@@ -67,6 +71,14 @@ _CALLEES = r"(?:callees|dependencies|calls)"
 
 # {A} and {B} stand for names in the project. Spaces match any amount of white space.
 _PATTERNS: dict[Intent, tuple[str, ...]] = {
+    "methods": (
+        rf"(?:who|what|which {_CODE}|what {_CODE}) {_USES} (?:the |any |all )*"
+        r"(?:methods|functions) (?:of|in|on|from) {A}",
+        rf"(?:who|what|which {_CODE}|what {_CODE}) {_USES} {{A}}(?:'s)? (?:methods|functions)",
+        rf"(?:all )?(?:the )?{_CALLERS} (?:of|to|for) (?:the |all )*(?:methods|functions)"
+        r" (?:of|in|on|from) {A}",
+        rf"(?:all )?(?:the )?{_CALLERS} (?:of|to|for) {{A}}(?:'s)? (?:methods|functions)",
+    ),
     "uses": (
         rf"(?:who|what|where|which {_CODE}|what (?:other |else in the )?{_CODE}|who else|what else"
         rf"|does (?:anyone|anything|anybody)|do any {_CODE})"
@@ -232,6 +244,13 @@ _COMPILED = [
 ]
 
 
+_SOURCE = r"(?:(?:full |whole |source )?code|source|definition|body|implementation)"
+_SHOW = _compile(
+    r"(?:please )?(?:(?:can|could) you (?:please )?)?(?:show|display|print|view|let me see)"
+    rf"(?: me| us)? (?:(?:the )?{_SOURCE} (?:of|for) )?{{A}}(?:'s)?(?: {_SOURCE})?"
+)
+
+
 def needs_model(text: str) -> bool:
     """Whether the wording asks for a reason, an opinion or a change."""
     return bool(_NEEDS_MODEL.search(text.strip()))
@@ -271,15 +290,22 @@ def match_rules(text: str, queries: CodeQueries) -> Reading | None:
     for part in _NEXT_QUESTION.split(text.strip()):
         if reading and reading.targets:
             part = re.sub(r"\b(?:it|this|that)\b", reading.targets[0][0].id, part)
-        found = _match_one(tidy(part), text.strip(), queries)
+        found = _match_one(part, text.strip(), queries)
         if found is None or (reading and found != reading):
             return None
         reading = found
     return reading
 
 
-def _match_one(short: str, text: str, queries: CodeQueries) -> Reading | None:
-    problem = None
+def _match_one(whole: str, text: str, queries: CodeQueries) -> Reading | None:
+    short, problem = tidy(whole), None
+    # Checked before the opening "show me" is removed.
+    if match := _SHOW.fullmatch(_CLOSING.sub("", whole.strip())):
+        try:
+            if target := _target(match, "A", queries):
+                return Reading("show", text, (target,))
+        except NameNotFound as exc:
+            problem = exc
     for intent, pattern in _COMPILED:
         if not (match := pattern.fullmatch(short)):
             continue

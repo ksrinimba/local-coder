@@ -35,14 +35,14 @@ Next       Try again / Follow-up / Think longer / Let the model explain this / N
 | Who uses it? What might break? | file, function, class | No; explanation optional |
 | Which tests reach it? | file, function, class | No; explanation optional |
 | What does it call and use? | file, function, class | No; explanation optional |
+| Show its code, or a file's contents | file, function, class | No; explanation optional |
 | How does A reach B? | function, class | No; explanation optional |
 | Own words | anything | Depends, see "Typed questions" |
 
 "Try again" is only offered if the answer is incomplete. "Think longer" asks the model the same
 question again without the limit on thinking, and replaces the answer only once the new one is
-complete. There is no menu for the goal while
-Understand is the only one, and no confirmation before the model starts: it says what it sends, and
-can be cancelled.
+complete. There is no menu for the goal while Understand is the only one, and no confirmation before
+the model starts: it says what it sends, and can be cancelled.
 
 The server and model come from the config file, so the interview does not ask about them. Questions
 that need no model still work when the server is down.
@@ -70,6 +70,7 @@ src/local_coder/
     derived.py    overrides and tests, worked out from other edges
     queries.py    uses, calls, paths, overview, text search
   intent.py       typed question -> graph query, using rules
+  guess.py        suggested questions about code that a question names
   meaning.py      embeddings: suggested readings, and search by meaning
   report.py       query results as plain text
   context.py      token budget, prompt assembly and citation checks
@@ -270,37 +271,44 @@ Queries handle cycles, and `uses` and `calls` stop at `max_graph_depth`.
 
 ## Typed questions
 
-`--ask` turns a typed question into a graph query, or says that it needs the model. The interview
-will use the same code.
+`--ask` and the interview turn a typed question into a graph query where possible. Graph answers are
+instant, and the model takes about 20 seconds, so the model only answers if nothing is found or the
+user chooses it.
 
-1. **Needs the model:** wording that asks for a reason, an opinion or a change ("why", "should",
-   "explain") goes to the model without a suggestion.
+1. **Model on request:** a question starting with `model:` goes straight to the model.
 2. **Rules:** patterns that must cover the whole question, with names that exist in the project. Two
    questions at once are fine only if they have the same answer. With `confirm_match`, the question is
    shown and confirmed first.
-3. **Embeddings:** if no rule fits, names are replaced by `NAME` and the wording is compared with
-   examples of each kind of question. The two closest are offered, along with "ask the model".
-   Nothing is offered if the closest example is one that needs the model.
-4. **Otherwise** the model answers, after a note saying so.
+3. **Names of code:** if no rule fits but the question names code, up to 5 questions about that code
+   are offered, along with "ask the model". The wording decides their order. "Ask the model" comes
+   first if the wording asks for a reason, an opinion or a change ("why", "should", "explain").
+   Misspelt names are corrected, and each match of an ambiguous name is offered.
+4. **Embeddings:** if no code is named, the wording is compared with examples of each kind of question,
+   and the two closest are offered. Nothing is offered if the closest example is one that needs the
+   model. Skipped for follow-up questions, which are often too short ("and is that good?").
+5. **Otherwise** the model answers, after a note saying so.
 
-A misspelt or ambiguous name is reported with alternatives. Embeddings never decide alone, because
-they are weak on direction ("who calls X" and "what does X call"). An everyday word that is also a
-name can mislead them: in "how does the agent ask before...", "ask" is taken for `MiniAgent.ask`. Without a terminal, a rule match is
-answered and a suggestion is only printed. If the embedding model is not loaded, step 3 is skipped
-with a note.
+Everyday words are often names of code too, such as "read" or "path". They only count as names where
+one is expected ("what does read return?", "the read function"), not in "from being read". Names that
+exist only in tests count only in questions about tests.
 
-**Measured:** 88 questions worded by a local model after the rules were frozen, about one small
-project. The graph can answer 70 and 18 need the model.
+Nothing but a rule ever decides alone. Without a terminal, a rule match is answered, wording for the
+model goes to the model, and other suggestions are only printed. If the embedding model is not loaded,
+step 4 is skipped with a note.
 
-| 70 answerable questions | Count |
+**Measured:** 88 questions worded by a local model, about one small project, not used to tune steps 2
+and 3. A rule matched 16. Of the 45 others that name code and that the graph can answer:
+
+| Suggestions from names | Count |
 |---|---|
-| Matched by a rule | 13 |
-| Misread by a rule, as a search | 3 |
-| Right reading offered (first place for 48) | 52 |
-| Sent to the model unnecessarily | 2 |
+| Right question first | 32 |
+| Right question further down | 6 |
+| Right question missing | 3 |
+| No suggestions | 4 |
 
-Of the 18 that need the model, 14 went straight to it and 4 got a suggestion first. The questions in
-`tests/intent_questions.txt` check that rules never misread a known question.
+Of 30 questions about four codebases that describe code without naming it, 1 got suggestions about an
+unrelated name. The questions in `tests/intent_questions.txt` check that rules never misread a known
+question.
 
 ## Understand workflow
 

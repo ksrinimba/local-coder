@@ -1,5 +1,6 @@
 """Answer questions about a project and print the answers. Shared by the flags and interview."""
 
+import re
 import sqlite3
 import sys
 import time
@@ -11,11 +12,11 @@ from pathlib import Path
 from rich.console import Console
 from rich.markdown import Markdown
 
-from local_coder import meaning, report
+from local_coder import guess, meaning, report
 from local_coder.config import Config
 from local_coder.context import PromptTooLarge, check_citations, output_limit
 from local_coder.graph.indexer import refresh
-from local_coder.graph.queries import CodeQueries
+from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, Node, graph_path
 from local_coder.intent import Reading, asks_about_tests, match_rules, needs_model
 from local_coder.meaning import Embedder
@@ -23,8 +24,12 @@ from local_coder.model import ModelClient, ModelError
 from local_coder.project import Project, ProjectError
 from local_coder.workflows import understand
 
-# Shows options and returns the number of the chosen one, "model", or None if nobody can choose.
-Chooser = Callable[[str, Sequence[str], bool], int | str | None]
+# Called with a message, the options, whether the first is clearly what was asked, and whether the
+# wording is one for the model. Returns the number of an option, "model", or None if there is nobody
+# to choose.
+Chooser = Callable[[str, Sequence[str], bool, bool], int | str | None]
+ASK_MODEL = "Ask the model instead (slower)"
+FOR_MODEL = re.compile(r"\s*(?:ask )?(?:the )?(?:model|llm)\s*:", re.IGNORECASE)
 
 
 class WorkspaceError(Exception):
@@ -109,6 +114,10 @@ def answer_from_graph(reading: Reading, workspace: Workspace) -> str:
         text = report.calls(queries, targets[0], queries.calls(targets[0], depth))
     elif reading.intent == "path":
         text = report.path(queries, *targets)
+    elif reading.intent == "methods":
+        text = report.methods(queries, targets[0])
+    elif reading.intent == "show":
+        text = report.show(queries, targets[0])
     elif targets:
         text = report.location(targets[0])
     else:
@@ -131,28 +140,40 @@ def _search(text: str, workspace: Workspace, tests: bool) -> str:
 
 
 def read_question(
-    text: str, workspace: Workspace, choose: Chooser, *, suggest: bool = True
+    text: str, workspace: Workspace, choose: Chooser, *, follow_up: bool = False
 ) -> Reading | None:
     """Work out what a typed question asks. None if there is nobody to choose a suggestion.
 
-    A question for the model is returned with the intent "open".
+    The model takes a while, so it only gets a question (with the intent "open") that names no code
+    and matches nothing else, or that the user wants it to answer.
     """
     queries, embedder = workspace.queries, workspace.embedder
-    reading = match_rules(text, queries)
+    if asked := FOR_MODEL.match(text):
+        return Reading("open", text[asked.end() :].strip())
+    problem = reading = None
+    try:
+        reading = match_rules(text, queries)
+    except NameNotFound as exc:
+        problem = exc
     if reading and not workspace.config.understand.confirm_match:
         print(f"{reading.question(queries)}\n")
         return reading
-    readings = [reading] if reading else []
-    if suggest and not reading and embedder and text.strip() and not needs_model(text):
+    readings = [reading] if reading else guess.suggest(text, queries)
+    if problem and not readings:
+        raise problem
+    for_model = needs_model(text)
+    # Follow-up questions such as "and is that good?" are too short to compare by meaning.
+    if not readings and not follow_up and embedder and text.strip() and not for_model:
         try:
             readings = meaning.suggest(text, queries, embedder)
         except ModelError as exc:
             print(f"Note: only checked for known wordings. {exc}\n", file=sys.stderr)
     if not readings:
-        print("The code graph alone cannot answer this question, so the model will.")
+        print("This matches no question about the code graph, so the model will answer it.")
         return Reading("open", text)
     message = "Is this your question?" if reading else "Did you mean one of these?"
-    choice = choose(message, [item.question(queries) for item in readings], reading is not None)
+    options = [item.question(queries) for item in readings]
+    choice = choose(message, options, reading is not None, for_model)
     if choice is None:
         return None
     return Reading("open", text) if choice == "model" else readings[choice]

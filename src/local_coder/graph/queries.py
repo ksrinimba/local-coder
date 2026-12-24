@@ -160,6 +160,25 @@ class CodeQueries:
         Returns several nodes only when one name is defined more than once in a file, such as a
         property's getter and setter.
         """
+        groups = self.matches(name)
+        if len(groups) == 1:
+            return groups[0]
+        name = name.strip().removesuffix("()")
+        if groups:
+            keys = sorted(self._without_numbers(group[0].id) for group in groups)
+            listing = "\n".join(f"  {key}" for key in keys[:20])
+            more = f"\n  and {len(groups) - 20} more" if len(groups) > 20 else ""
+            raise AmbiguousName(f"{name!r} matches several things. Use one of:\n{listing}{more}")
+        candidates = [node for node in self.nodes.values() if node.kind != "external"]
+        known = {node.name: node for node in candidates} | {
+            node.qualified_name: node for node in candidates
+        }
+        close = difflib.get_close_matches(name, known, n=5)
+        hint = f" Did you mean: {', '.join(close)}?" if close else ""
+        raise NameNotFound(f"Nothing in the project is named {name!r}.{hint}")
+
+    def matches(self, name: str) -> list[list[Node]]:
+        """Everything that a typed name can refer to, from the closest kind of match."""
         name = name.strip().removesuffix("()")
         candidates = [node for node in self.nodes.values() if node.kind != "external"]
         tests: list[Callable[[Node], bool]] = [
@@ -171,28 +190,17 @@ class CodeQueries:
             lambda node: f".{self.full_name(node)}".lower().endswith(f".{name.lower()}"),
         ]
         for test in tests:
-            found = [node for node in candidates if name and test(node)]
             groups: dict[str, list[Node]] = defaultdict(list)
-            for node in found:
-                groups[self._without_numbers(node.id)].append(node)
+            for node in candidates:
+                if name and test(node):
+                    groups[self._without_numbers(node.id)].append(node)
             if len(groups) > 1:
                 # Test helpers often repeat real names.
                 real = {key: group for key, group in groups.items() if not self.is_test(group[0])}
                 groups = real if len(real) == 1 else groups
-            if len(groups) == 1:
-                return next(iter(groups.values()))
             if groups:
-                listing = "\n".join(f"  {key}" for key in sorted(groups)[:20])
-                more = f"\n  and {len(groups) - 20} more" if len(groups) > 20 else ""
-                raise AmbiguousName(
-                    f"{name!r} matches several things. Use one of:\n{listing}{more}"
-                )
-        known = {node.name: node for node in candidates} | {
-            node.qualified_name: node for node in candidates
-        }
-        close = difflib.get_close_matches(name, known, n=5)
-        hint = f" Did you mean: {', '.join(close)}?" if close else ""
-        raise NameNotFound(f"Nothing in the project is named {name!r}.{hint}")
+                return list(groups.values())
+        return []
 
     @staticmethod
     def _without_numbers(node_id: str) -> str:
@@ -275,6 +283,11 @@ class CodeQueries:
         """What is defined directly inside a module or class, in order."""
         found = [self.nodes[child] for child in self._children[node.id]]
         return sorted(found, key=lambda child: child.start_line)
+
+    def methods(self, targets: Iterable[Node]) -> list[Node]:
+        """The functions and methods defined directly inside classes or modules, in order."""
+        inside = [child for node in targets for child in self.contents(node)]
+        return [child for child in inside if child.kind in ("function", "method")]
 
     # Following links
 

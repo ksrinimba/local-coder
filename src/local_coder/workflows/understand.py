@@ -129,6 +129,9 @@ def _symbol(reading: Reading, queries: CodeQueries, depth: int) -> Gathered:
         tests = asks_about_tests(reading.text)
         facts = report.uses(queries, targets, result, tests)
         links = result.direct_and_indirect + (result.tests if tests else [])
+    elif reading.intent == "methods":
+        facts = report.methods(queries, targets)
+        links = queries.uses(targets, 1).direct_and_indirect
     else:
         found = queries.calls(targets, depth)
         facts = report.calls(queries, targets, found)

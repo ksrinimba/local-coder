@@ -144,6 +144,19 @@ def test_fails_when_thinking_uses_the_whole_limit():
     assert len(client.requests) == 1  # a silent retry could take minutes
 
 
+def test_sends_a_thinking_limit_only_if_there_is_one():
+    client = client_for(sse(delta(content="Hi"), delta(finish="stop")))
+    list(client.chat(MESSAGES, 10, max_thinking=5))
+    list(client.chat(MESSAGES, 10))
+    assert [body.get("thinking_budget_tokens") for body in client.sent] == [5, None]
+
+
+@pytest.mark.parametrize(("thoughts", "works"), [(55, True), (400, False), (0, None)])
+def test_notices_whether_the_thinking_limit_works(thoughts, works):
+    reply = [Chunk("thinking", "x")] * thoughts + [Chunk("end", finish_reason="length")]
+    assert FakeModelClient([reply]).limits_thinking() is works
+
+
 def test_choose_retries_with_the_problem_then_gives_up():
     client = FakeModelClient(['{"picks": ["invented"]}', '{"picks": ["a"]}'])
     assert client.choose(MESSAGES, SCHEMA, 50) == {"picks": ["a"]}

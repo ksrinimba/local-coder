@@ -25,7 +25,7 @@ Indexing   Build or refresh the code graph, with progress
 Question   Whole project / A file / A function or class / In your own words
 Focus      Depends on the choice, see below; code is picked from a searchable list
 Answer     From the graph, or streamed from the model
-Next       Try again / Follow-up / Let the model explain this / New question / Other project / Quit
+Next       Try again / Follow-up / Think longer / Let the model explain this / New question / Other project / Quit
 ```
 
 | Focus | For | Needs the model? |
@@ -38,7 +38,9 @@ Next       Try again / Follow-up / Let the model explain this / New question / O
 | How does A reach B? | function, class | No; explanation optional |
 | Own words | anything | Depends, see "Typed questions" |
 
-"Try again" is only offered if the answer is incomplete. There is no menu for the goal while
+"Try again" is only offered if the answer is incomplete. "Think longer" asks the model the same
+question again without the limit on thinking, and replaces the answer only once the new one is
+complete. There is no menu for the goal while
 Understand is the only one, and no confirmation before the model starts: it says what it sends, and
 can be cancelled.
 
@@ -102,6 +104,7 @@ timeout_seconds = 300
 name = "flint"               # empty in the template; must be a loaded model
 temperature = 0.2
 max_output_tokens = 8192     # at most half of the context is used
+max_thinking_tokens = 512    # then the model has to answer; 0 means no limit
 context_tokens = "auto"      # read from LM Studio, or set a number
 
 [understand]
@@ -127,7 +130,7 @@ LM Studio only, through its OpenAI-compatible API: `GET /v1/models` and
 ```python
 class ModelClient:
     def list_models(self) -> list[ModelInfo]
-    def chat(self, messages, max_tokens) -> Iterator[Chunk]      # thinking, text, then end
+    def chat(self, messages, max_tokens, max_thinking) -> Iterator[Chunk]  # thinking, text, end
     def choose(self, messages, schema, max_tokens) -> dict       # structured output
 ```
 
@@ -141,6 +144,9 @@ class ModelClient:
 - **Reasoning models:** `reasoning_content` arrives separately from `content` and uses up
   `max_tokens`. Show it as "thinking", never as the answer. If `finish_reason` is `length` with
   empty content, say that the limit was used up. A silent retry could take minutes.
+- **Thinking limit:** sent as `thinking_budget_tokens`, a llama.cpp setting that LM Studio passes on
+  but does not document. An update could break it without an error, so `--check` tests it with a short
+  question. Models that run on MLX instead of llama.cpp may ignore it.
 - **Bad structured output:** validate, retry once with the error, then continue without it.
 
 **Checked on this machine:** LM Studio returned valid JSON for a schema request to `flint`, but
@@ -318,9 +324,20 @@ Of the 18 that need the model, 14 went straight to it and 4 got a suggestion fir
 **Measured:** on 30 questions about four codebases, the prompt contained the right code in full for 28
 without the lookup. For one of the other two, the model's own search words found it (measured with 6
 search results). The lookup usually takes 10 to 25 seconds, so its thinking is limited to 1,000
-tokens, and a failed lookup never stops the answer. Answers from `flint` took 30 seconds to over
-two minutes. It thinks for 1,000 to over 4,000 tokens, and neither asking it to think briefly nor sending
-less code changed that, so `max_output_tokens` has to be generous.
+tokens, and a failed lookup never stops the answer.
+
+Without a limit, `flint` thinks for 700 to over 4,000 tokens, and neither asking it to think briefly
+nor sending less code changed that. On 9 questions, answers typically took 35 seconds (20 to 97)
+without a limit, and 20 (16 to 25) with the limit of 512 tokens. One reader found no clearly false
+claims in either set.
+
+**Tried and dropped:** filling the rest of the prompt with code two calls away. On 9 questions it
+included 20 instead of 17 of the 23 pieces of code needed, but on the 30 questions above it found
+nothing more, and the answers were not clearly better.
+
+**Other models:** on the same 10 prompts without a thinking limit, `qwen2.5-coder-14b` was slower
+(60 seconds) and made false claims in 4 answers. `deepseek-coder-v2-lite` was faster (22 seconds) but
+also made false claims in 4.
 
 Control characters are removed from everything printed, so project or model text cannot affect the
 terminal.

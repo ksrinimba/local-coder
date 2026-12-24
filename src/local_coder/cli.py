@@ -34,6 +34,7 @@ FLAG_SETTINGS = {
     "base_url": "server.base_url",
     "model": "model.name",
     "max_output_tokens": "model.max_output_tokens",
+    "max_thinking_tokens": "model.max_thinking_tokens",
     "context_tokens": "model.context_tokens",
     "depth": "understand.max_graph_depth",
 }
@@ -82,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
     group.add_argument("--model", help="model.name")
     group.add_argument("--max-output-tokens", type=int, help="model.max_output_tokens")
     group.add_argument(
+        "--max-thinking-tokens", type=int, help="model.max_thinking_tokens, or 0 for no limit"
+    )
+    group.add_argument(
         "--context-tokens", type=_context_value, help='model.context_tokens: a number or "auto"'
     )
     return parser
@@ -122,6 +126,22 @@ def check(config: Config, client: ModelClient) -> int:
     note = "" if output == config.model.max_output_tokens else ", half of the context"
     print(f"Context  {context.tokens:,} tokens ({context.note})")
     print(f"Output   {output:,} tokens at most{note}")
+    if limit := config.model.max_thinking_tokens:
+        try:
+            works = client.limits_thinking() if model.loaded else None
+        except ModelError as exc:
+            print(f"Thinking FAILED\n{exc}")
+            return 1
+        notes = {
+            True: "",
+            False: "\n         WARNING: the model ignores this limit, so answers can take longer.",
+            None: " (not tested, because the model did not think)",
+        }
+        if not model.loaded:
+            notes[None] = " (not tested)"
+        print(f"Thinking {limit:,} tokens at most{notes[works]}")
+    else:
+        print("Thinking no limit")
     return 0
 
 

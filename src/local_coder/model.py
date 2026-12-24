@@ -20,6 +20,11 @@ FALLBACK_CONTEXT_TOKENS = 8192
 
 Message = dict[str, str]
 
+PROBE: list[Message] = [
+    {"role": "user", "content": "How many prime numbers are below 60? Check each candidate."}
+]
+PROBE_LIMIT = 50  # tokens
+
 
 class ModelError(Exception):
     """The model or server could not do what was asked."""
@@ -103,7 +108,11 @@ class BaseModelClient:
         raise NotImplementedError
 
     def _stream(
-        self, messages: Sequence[Message], max_tokens: int, schema: dict[str, Any] | None
+        self,
+        messages: Sequence[Message],
+        max_tokens: int,
+        schema: dict[str, Any] | None,
+        max_thinking: int,
     ) -> Iterator[Chunk]:
         raise NotImplementedError
 
@@ -117,10 +126,14 @@ class BaseModelClient:
         max_tokens: int,
         *,
         schema: dict[str, Any] | None = None,
+        max_thinking: int = 0,
     ) -> Iterator[Chunk]:
-        """Stream a reply. Fails if thinking uses up the whole output limit."""
+        """Stream a reply. Fails if thinking uses up the whole output limit.
+
+        max_thinking is the number of tokens after which the model has to answer, or 0 for no limit.
+        """
         has_text = False
-        for chunk in self._stream(messages, max_tokens, schema):
+        for chunk in self._stream(messages, max_tokens, schema, max_thinking):
             has_text = has_text or (chunk.kind == "text" and bool(chunk.text.strip()))
             if chunk.kind == "end" and not has_text:
                 if chunk.finish_reason != "length":
@@ -136,12 +149,13 @@ class BaseModelClient:
         messages: Sequence[Message],
         schema: dict[str, Any],
         max_tokens: int,
+        max_thinking: int = 0,
     ) -> dict[str, Any]:
         """Get JSON matching schema, which must describe an object. Retries once if invalid."""
         conversation = list(messages)
         problem = ""
         for _ in range(2):
-            chunks = self.chat(conversation, max_tokens, schema=schema)
+            chunks = self.chat(conversation, max_tokens, schema=schema, max_thinking=max_thinking)
             raw = "".join(chunk.text for chunk in chunks if chunk.kind == "text")
             try:
                 value = json.loads(raw)
@@ -157,6 +171,14 @@ class BaseModelClient:
                 {"role": "user", "content": f"That was invalid: {problem}. Reply again."},
             ]
         raise StructuredOutputError(f"The model did not return a valid choice: {problem}")
+
+    def limits_thinking(self) -> bool | None:
+        """Test whether a thinking limit works. None if the model thinks too little to tell."""
+        chunks = self._stream(PROBE, 8 * PROBE_LIMIT, None, PROBE_LIMIT)
+        thinking = sum(chunk.kind == "thinking" for chunk in chunks)  # about one token each
+        if thinking > 2 * PROBE_LIMIT:
+            return False
+        return True if thinking > PROBE_LIMIT / 2 else None
 
 
 class ModelClient(BaseModelClient):
@@ -304,7 +326,11 @@ class ModelClient(BaseModelClient):
         return ContextSize(configured, "from model.context_tokens")
 
     def _stream(
-        self, messages: Sequence[Message], max_tokens: int, schema: dict[str, Any] | None
+        self,
+        messages: Sequence[Message],
+        max_tokens: int,
+        schema: dict[str, Any] | None,
+        max_thinking: int,
     ) -> Iterator[Chunk]:
         # Resolved every time: if the model was unloaded, another would silently answer.
         payload: dict[str, Any] = {
@@ -315,6 +341,9 @@ class ModelClient(BaseModelClient):
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if max_thinking:
+            # A llama.cpp setting that LM Studio passes on but does not document.
+            payload["thinking_budget_tokens"] = max_thinking
         if schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -376,10 +405,19 @@ class FakeModelClient(BaseModelClient):
         return [ModelInfo("fake", "fake", True, FALLBACK_CONTEXT_TOKENS, FALLBACK_CONTEXT_TOKENS)]
 
     def _stream(
-        self, messages: Sequence[Message], max_tokens: int, schema: dict[str, Any] | None
+        self,
+        messages: Sequence[Message],
+        max_tokens: int,
+        schema: dict[str, Any] | None,
+        max_thinking: int,
     ) -> Iterator[Chunk]:
         self.requests.append(
-            {"messages": list(messages), "max_tokens": max_tokens, "schema": schema}
+            {
+                "messages": list(messages),
+                "max_tokens": max_tokens,
+                "schema": schema,
+                "max_thinking": max_thinking,
+            }
         )
         if not self.replies:
             raise AssertionError("FakeModelClient ran out of replies")

@@ -12,7 +12,6 @@ import questionary
 
 from local_coder.config import Config
 from local_coder.console import (
-    Answer,
     Workspace,
     WorkspaceError,
     answer_from_graph,
@@ -231,19 +230,29 @@ class Conversation:
 
     def _answer(self, request: Request) -> None:
         reading = request.reading
-        question = reading.text or reading.question(self.queries)
         if request.use_model:
-            answer = explain(reading, self.workspace)
-            self._add_model_turn(reading, question, answer)
+            self._add(self._ask_model(reading, []))
             return
         text = answer_from_graph(reading, self.workspace)
         print(f"\n{text}\n")
+        question = reading.text or reading.question(self.queries)
         self._add(Turn.of(reading, question, text, by_model=False))
 
-    def _add_model_turn(self, reading: Reading, question: str, answer: Answer) -> None:
-        nodes = [node.id for node in answer.main_code]
-        details = {"by_model": True, "nodes": nodes, "complete": answer.complete}
-        self._add(Turn.of(reading, question, answer.text, **details))
+    def _ask_model(self, reading: Reading, before: list[Turn], think_longer: bool = False) -> Turn:
+        """Ask the model. A follow-up question also needs the turns before it."""
+        earlier = [(turn.question, turn.answer) for turn in before if turn.answer]
+        keep = before[-1].main_code(self.queries)[:KEPT_CODE] if before else []
+        answer = explain(reading, self.workspace, earlier, keep, think_longer)
+        return Turn.of(
+            reading,
+            reading.text or reading.question(self.queries),
+            answer.text,
+            by_model=True,
+            nodes=[node.id for node in answer.main_code],
+            complete=answer.complete,
+            follow_up=bool(before),
+            thought_longer=think_longer,
+        )
 
     def _add(self, turn: Turn) -> None:
         self.session.turns.append(turn)
@@ -257,6 +266,12 @@ class Conversation:
         options = [("Ask a follow-up question", "follow up")]
         if not last.complete:
             options.insert(0, ("Try again", "retry"))
+        if (
+            last.by_model
+            and not last.thought_longer
+            and self.workspace.config.model.max_thinking_tokens
+        ):
+            options.append(("Think longer about this question", "think longer"))
         if not last.by_model:
             options.append(("Let the model explain this", "explain"))
         options += [
@@ -272,7 +287,7 @@ class Conversation:
             text = self.prompts.text("Your follow-up question:")
             request = self._read(text, follow_up=True) if text else None
             if request and request.use_model:
-                self._follow_up(request.reading, turns)
+                self._add(self._ask_model(request.reading, turns))
             elif request:
                 self._answer(request)
             return
@@ -280,19 +295,17 @@ class Conversation:
         reading = last.reading(self.queries)
         if reading is None:
             print("The code in that question no longer exists.")
-        elif action == "retry" and reading.intent == "open":
-            turns.pop()
-            self._follow_up(reading, turns)
-        else:
-            if action == "retry":
-                turns.pop()
+        elif action == "explain":
             self._answer(Request(reading, True))
-
-    def _follow_up(self, reading: Reading, before: list[Turn]) -> None:
-        earlier = [(turn.question, turn.answer) for turn in before if turn.answer]
-        keep = before[-1].main_code(self.queries)[:KEPT_CODE] if before else []
-        answer = explain(reading, self.workspace, earlier, keep)
-        self._add_model_turn(reading, reading.text, answer)
+        else:
+            before = turns[:-1] if last.follow_up else []
+            longer = action == "think longer" or last.thought_longer
+            turn = self._ask_model(reading, before, longer)
+            if last.complete and not turn.complete:
+                print("The answer before this one is kept.\n")
+                return
+            turns.pop()
+            self._add(turn)
 
 
 def _short(text: str, length: int = 50) -> str:

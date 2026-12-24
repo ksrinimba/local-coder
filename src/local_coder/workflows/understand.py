@@ -217,5 +217,5 @@ def _lookup(text: str, found: list[Node], client: BaseModelClient, config: Confi
         {"role": "user", "content": f"Question: {text}\n\nCode found so far:\n{listing or 'none'}"},
     ]
     limit = min(LOOKUP_TOKENS, config.model.max_output_tokens)
-    reply = client.choose(messages, LOOKUP_SCHEMA, limit)
+    reply = client.choose(messages, LOOKUP_SCHEMA, limit, config.model.max_thinking_tokens)
     return [search.strip() for search in reply["searches"] if search.strip()]

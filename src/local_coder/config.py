@@ -30,6 +30,9 @@ temperature = 0.2
 # Includes any "thinking" the model does before it answers, which can take thousands of tokens.
 # At most half of the context is used for output.
 max_output_tokens = 8192
+# Make the model answer after this much thinking. More thinking takes longer and seldom changes the
+# answer. 0 means no limit. LM Studio does not document this feature: `--check` tests it.
+max_thinking_tokens = 512
 # "auto" reads the loaded context size from LM Studio, or set a number.
 context_tokens = "auto"
 
@@ -67,6 +70,7 @@ class ModelConfig:
     name: str = ""
     temperature: float = 0.2
     max_output_tokens: int = 8192
+    max_thinking_tokens: int = 512  # 0 means no limit
     context_tokens: int | None = None  # None means "auto"
 
 
@@ -95,6 +99,12 @@ def _is_number(value: Any) -> bool:
 def _positive_int(value: Any) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ValueError("must be a whole number of 1 or more")
+    return value
+
+
+def _whole_number(value: Any) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("must be a whole number of 0 or more")
     return value
 
 
@@ -152,6 +162,7 @@ VALIDATORS = {
     "model.name": _name,
     "model.temperature": _temperature,
     "model.max_output_tokens": _positive_int,
+    "model.max_thinking_tokens": _whole_number,
     "model.context_tokens": _context_tokens,
     "understand.max_graph_depth": _positive_int,
     "understand.allow_model_lookup": _boolean,

@@ -14,6 +14,7 @@ def unreachable(self, url):
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     monkeypatch.setattr(ModelClient, "list_models", lambda self: MODELS)
+    monkeypatch.setattr(ModelClient, "limits_thinking", lambda self: True)
     return lambda *args: cli.main(["--config", str(tmp_path / "config.toml"), *args])
 
 
@@ -33,6 +34,22 @@ def test_check_lists_models_when_none_is_set(run, capsys):
 def test_check_shows_that_output_is_limited_to_half_the_context(run, capsys):
     assert run("--check", "--model", "coder", "--max-output-tokens", "16000") == 0
     assert "8,000 tokens at most, half of the context" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        (True, "Thinking 512 tokens at most\n"),
+        (False, "WARNING: the model ignores this limit"),
+        (None, "did not think"),
+    ],
+)
+def test_check_tests_the_thinking_limit(run, monkeypatch, capsys, result, message):
+    monkeypatch.setattr(ModelClient, "limits_thinking", lambda self: result)
+    assert run("--check", "--model", "coder") == 0
+    assert message in capsys.readouterr().out
+    assert run("--check", "--model", "coder", "--max-thinking-tokens", "0") == 0
+    assert "Thinking no limit" in capsys.readouterr().out
 
 
 def test_check_reports_unreachable_server(run, monkeypatch, capsys):
@@ -121,7 +138,7 @@ def answers(monkeypatch):
     """Let the model reply with these chunks. An exception is raised in its place."""
 
     def answers(*chunks):
-        def stream(self, messages, max_tokens, schema):
+        def stream(self, messages, max_tokens, schema, max_thinking):
             if schema:
                 yield from (Chunk("text", '{"searches": []}'), END)
                 return

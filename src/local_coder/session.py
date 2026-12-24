@@ -30,6 +30,8 @@ class Turn:
     by_model: bool
     nodes: list[str] = field(default_factory=list)  # the main code behind the answer
     complete: bool = True
+    follow_up: bool = False  # it was asked with the turns before it
+    thought_longer: bool = False  # without the limit on thinking
 
     @classmethod
     def of(cls, reading: Reading, question: str, answer: str, **details: Any) -> "Turn":

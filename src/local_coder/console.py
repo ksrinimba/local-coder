@@ -206,10 +206,12 @@ def explain(
     workspace: Workspace,
     earlier: Sequence[tuple[str, str]] = (),
     keep: Sequence[Node] = (),
+    think_longer: bool = False,
 ) -> Answer:
     """Stream an explanation by the model, then check the code it cites.
 
     Follow-up questions pass the earlier questions and answers, and the code they were about.
+    think_longer removes the limit on thinking.
     """
     client, config, queries = workspace.client, workspace.config, workspace.queries
     print()
@@ -228,9 +230,10 @@ def explain(
             f"(about {prompt.tokens:,} tokens) to {config.model.name}\n"
         )
         output = output_limit(context, config.model.max_output_tokens)
+        thinking = 0 if think_longer else config.model.max_thinking_tokens
         started = time.monotonic()
         # Closing the stream makes LM Studio stop working on an answer that was cancelled.
-        with closing(client.chat(prompt.messages, output)) as chunks:
+        with closing(client.chat(prompt.messages, output, max_thinking=thinking)) as chunks:
             for chunk in chunks:
                 if chunk.kind == "thinking" and not parts:
                     seconds = int(time.monotonic() - started)

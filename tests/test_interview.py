@@ -61,16 +61,17 @@ def talk(make_project, tmp_path, monkeypatch):
     """Run the interview. Model replies are lists of chunks; an exception is raised."""
     root = make_project(PROJECT)
     monkeypatch.chdir(root)
-    requests = []
+    requests, limits = [], []
 
     def talk(*replies, model=(), folder=root):
         left = [list(chunks) for chunks in model]
 
-        def stream(self, messages, max_tokens, schema):
+        def stream(self, messages, max_tokens, schema, max_thinking):
             if schema:
                 yield from (Chunk("text", '{"searches": []}'), Chunk("end", finish_reason="stop"))
                 return
             requests.append(messages[1]["content"])
+            limits.append(max_thinking)
             for chunk in left.pop(0):
                 if isinstance(chunk, BaseException):
                     raise chunk
@@ -91,6 +92,7 @@ def talk(make_project, tmp_path, monkeypatch):
         return prompts
 
     talk.requests = requests
+    talk.limits = limits
     talk.root = root
     talk.sessions = tmp_path / "sessions"
     return talk
@@ -164,6 +166,33 @@ def test_failed_answer_can_be_tried_again(talk, capsys):
     [session] = saved_sessions(talk.sessions)
     assert [(turn.answer, turn.complete) for turn in session.turns] == [("Whole.", True)]
     assert "Half" not in talk.requests[1]
+
+
+def test_think_longer_replaces_the_answer(talk):
+    prompts = talk("Ask in your own", "why does top exist?", "Think longer", "Quit",
+                   model=[["Quick."], ["Thorough."]])  # fmt: skip
+    assert talk.limits == [512, 0]
+    assert talk.requests[0] == talk.requests[1]
+    [session] = saved_sessions(talk.sessions)
+    assert [turn.answer for turn in session.turns] == ["Thorough."]
+    assert not any(label.startswith("Think longer") for label in prompts.offered[-1])
+
+
+def test_think_longer_keeps_the_answer_if_cancelled(talk, capsys):
+    talk("Ask in your own", "why does top exist?", "Think longer", "Quit",
+         model=[["Quick."], ["Half", KeyboardInterrupt()]])  # fmt: skip
+    assert "The answer before this one is kept." in capsys.readouterr().out
+    [session] = saved_sessions(talk.sessions)
+    assert [(turn.answer, turn.complete) for turn in session.turns] == [("Quick.", True)]
+
+
+def test_only_follow_ups_are_repeated_with_the_conversation(talk):
+    talk("Ask in your own", "why does low exist?", "Ask something new", "Ask in your own",
+         "why does top exist?", "Think longer", "Ask a follow-up", "is it good?", "Think longer",
+         "Quit", model=[["A"], ["B"], ["C"], ["D"], ["E"]])  # fmt: skip
+    earlier = ["Earlier in this conversation" in request for request in talk.requests]
+    assert earlier == [False, False, False, True, True]
+    assert talk.requests[3] == talk.requests[4]
 
 
 def test_cancelling_an_answer_returns_to_the_menu(talk, capsys):

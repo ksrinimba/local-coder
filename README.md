@@ -18,6 +18,27 @@ pip install -e '.[dev]'
 local-coder --check
 ```
 
+### If LM Studio uses too much memory
+
+The app needs a context of about 20,000 tokens, so load the model with 32,768 instead of its maximum:
+
+```bash
+lms load <model> -c 32768
+```
+
+llama.cpp also keeps up to 8 GB of recent prompts in memory, which this app gains little from. On macOS,
+quit LM Studio, turn this off, then open it again. The setting lasts until the Mac restarts, and is a
+workaround that LM Studio does not document:
+
+```bash
+launchctl setenv LLAMA_ARG_CACHE_RAM 0
+```
+
+On a 24 GB Mac running `flint`, both changes together cut swap use after 10 questions from 7.4 GB to
+0.8 GB, with no change in speed.
+
+## Usage
+
 To build or refresh a project's code graph, run `local-coder --index path/to/project`. The graph is
 stored in `~/.local-coder/graphs/`, and the project is not modified.
 
@@ -43,6 +64,9 @@ lines it used. Add `--explain` to any other question to have the model explain t
 suggests readings for unusual wordings, and `--search` works by meaning. The first search of a
 project then takes longer (about 30 seconds for pytest). Without that model, only common wordings
 are recognised and `--search` matches words.
+
+The model may think for 512 tokens before it answers (`max_thinking_tokens` in the config file). For a
+hard question, choose "Think longer" in the interview or add `--max-thinking-tokens 0`.
 
 Answers only count the tests that use something. Ask "which tests cover clip?" to list them, or set
 `show_tests = true` in the config file to always list them.

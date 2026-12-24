@@ -18,6 +18,8 @@ pip install -e '.[dev]'
 local-coder --check
 ```
 
+After a reboot, follow [Start LM Studio](docs/start-lm-studio.md).
+
 ### If LM Studio uses too much memory
 
 The app needs a context of about 20,000 tokens, so load the model with 32,768 instead of its maximum:

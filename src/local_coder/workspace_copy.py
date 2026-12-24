@@ -214,6 +214,15 @@ def undo(saved: SavedChange) -> None:
         ) from exc
 
 
+def is_applied(saved: SavedChange) -> bool:
+    """Whether the project still has some of the change. Edits since then count as part of it."""
+    for file in saved.files:
+        content = _read(saved.project, file.path)
+        if (_hash(content) if content is not None else None) != file.before:
+            return True
+    return False
+
+
 def _restore(saved: SavedChange) -> bool:
     """Restore the files that still have the change. Returns whether there were any."""
     changed = []

@@ -52,6 +52,15 @@ intent_model = "text-embedding-nomic-embed-text-v1.5"
 # List tests in answers about who uses something, and in --search. If false, only their number is
 # shown. Questions about tests, such as "which tests cover clip?", always list them.
 show_tests = false
+
+[changes]
+# Stop the tests of a project after this time.
+test_timeout_seconds = 120
+# How long the model may think about a fix at first, and again if that does not work. 0: no limit.
+first_thinking_tokens = 512
+second_thinking_tokens = 2048
+# Most tokens of code and test output to send when fixing a test.
+max_prompt_tokens = 12000
 """
 
 
@@ -85,10 +94,19 @@ class UnderstandConfig:
 
 
 @dataclass(frozen=True)
+class ChangesConfig:
+    test_timeout_seconds: float = 120
+    first_thinking_tokens: int = 512  # 0 means no limit
+    second_thinking_tokens: int = 2048
+    max_prompt_tokens: int = 12000
+
+
+@dataclass(frozen=True)
 class Config:
     server: ServerConfig = field(default_factory=ServerConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     understand: UnderstandConfig = field(default_factory=UnderstandConfig)
+    changes: ChangesConfig = field(default_factory=ChangesConfig)
 
 
 def _is_number(value: Any) -> bool:
@@ -170,6 +188,10 @@ VALIDATORS = {
     "understand.confirm_match": _boolean,
     "understand.intent_model": _name,
     "understand.show_tests": _boolean,
+    "changes.test_timeout_seconds": _positive_number,
+    "changes.first_thinking_tokens": _whole_number,
+    "changes.second_thinking_tokens": _whole_number,
+    "changes.max_prompt_tokens": _positive_int,
 }
 
 

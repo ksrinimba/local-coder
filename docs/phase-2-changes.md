@@ -34,6 +34,10 @@ held one failing test, its output and the code that the test ran. A fix counts o
 - **Showing the model its failed fix did not help.** It rescued neither of the two failed bugs, and
   for one it proposed the same change again. Starting afresh with more thinking fixed one of them.
 
+**With the finished workflow (step 3):** 8 of 8 at the first try, in 15-19 s each, once per bug. The
+prompt differs a little from the one above, but one run is too few to say that this is why, and the
+second try has not been needed with a real model yet.
+
 This is a small set of one-line bugs in one file, tried once each. Real bugs will be harder. The
 benchmark in step 5 must confirm these numbers.
 
@@ -85,7 +89,8 @@ a copy, its tests passed while testing the original code. Putting the copy's sou
 ## Running tests
 
 - **Command:** the project's own Python (`.venv` or `venv`, otherwise ask) with `-m pytest`. It is shown,
-  confirmed, and saved in `~/.local-coder/`, never in the project. *(asking and saving: step 3)*
+  confirmed, and saved in `~/.local-coder/`, never in the project. Without an environment in the
+  project, it suggests the Python that runs local-coder. `--test-python PATH` changes it.
 - **Limits:** a time limit (default 120 seconds) that stops the whole process group, and a cap on output.
 - **Results** come from our own pytest plugin, not from reading pytest's text. JUnit reports, the first
   idea, do not keep the exact test names that are needed to run a test again.
@@ -99,8 +104,8 @@ a copy, its tests passed while testing the original code. Putting the copy's sou
 1. Run the chosen test alone, recording which project functions it runs. A small pytest plugin does
    this with `sys.setprofile`. Code run in other processes is missed.
 2. Build the prompt: the test and its helpers, the output, then the functions that ran, closest to the
-   failure first. Code that does not fit is outlined, as in phase 1. The graph adds callers and
-   attributes.
+   failure first. Code that does not fit is outlined, as in phase 1. The graph adds what the trace
+   cannot see: constants, and classes without an `__init__`, such as dataclasses.
 3. Ask for the cause in one sentence, and the edits, with a thinking limit of 512.
 4. Check the edits, then run the chosen test, then all tests.
 5. If that fails, start afresh once with a limit of 2,048, without mentioning the first fix.
@@ -108,7 +113,11 @@ a copy, its tests passed while testing the original code. Putting the copy's sou
    The user can add a hint, which usually says more than another automatic try.
 
 **Edits** are search/replace blocks. Each search text must occur exactly once in the file, and the
-result must parse. Edits to tests are refused in Debug, so a test cannot be "fixed" by weakening it.
+result must parse. The model does not name the file, so the search text must be unique in all files it
+was shown. Edits to tests are refused in Debug, so a test cannot be "fixed" by weakening it.
+
+**Not possible yet:** test files that cannot be imported, because no function runs, and tests that only
+fail together with other tests. The app says so and stops.
 
 ## Add feature workflow
 
@@ -124,6 +133,7 @@ Built after the benchmark, and not measured yet.
 
 ```
 workspace_copy.py    the copy, applying changes, undo
+fixing.py            the --fix and --undo commands: ask, show, apply
 testing.py           run pytest, confined, and read the results
 trace_plugin/        the pytest plugin that records which functions ran
 edits.py             read and check search/replace blocks, make diffs
@@ -138,6 +148,7 @@ workflows/feature.py the Add feature workflow
 test_timeout_seconds = 120
 first_thinking_tokens = 512
 second_thinking_tokens = 2048
+max_prompt_tokens = 12000
 ```
 
 A separate model for writing code is possible later, but only one large model fits in memory. The
@@ -147,7 +158,7 @@ benchmark decides whether switching is worth it.
 
 1. Copy, apply and undo, without a model. *(built: `workspace_copy.py`)*
 2. Run tests confined, read the results, and record which functions ran. *(built: `testing.py`)*
-3. Edits and the Debug workflow as `local-coder --fix TEST`.
+3. Edits and the Debug workflow as `local-coder --fix TEST`, and `--undo`. *(built)*
 4. Debug in the interview.
 5. Benchmark: 15-20 bugs, in several projects, some spanning functions. Run it again for each change
    of prompt or model.

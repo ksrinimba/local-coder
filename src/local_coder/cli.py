@@ -20,6 +20,7 @@ from local_coder.console import (
     show_progress,
 )
 from local_coder.context import output_limit
+from local_coder.fixing import fix_test, undo_last
 from local_coder.graph.indexer import refresh
 from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, graph_path
@@ -28,6 +29,7 @@ from local_coder.interview import Interview, TerminalPrompts
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
 from local_coder.project import Project, ProjectError
 
+HOME = DEFAULT_CONFIG_PATH.parent
 GRAPH_DIR = DEFAULT_CONFIG_PATH.parent / "graphs"
 SESSION_DIR = DEFAULT_CONFIG_PATH.parent / "sessions"
 
@@ -80,6 +82,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--explain", action="store_true", help="also let the model explain the answer"
     )
     group.add_argument("--depth", type=int, help="understand.max_graph_depth for this run")
+    group = parser.add_argument_group("changing a project")
+    change = group.add_mutually_exclusive_group()
+    change.add_argument(
+        "--fix", nargs="?", const="", metavar="TEST",
+        help="find a fix for a failing test, given by its name or a part of it",
+    )  # fmt: skip
+    change.add_argument("--undo", action="store_true", help="undo the last change to the project")
+    group.add_argument(
+        "--test-python",
+        metavar="PATH",
+        help="the Python to run this project's tests with, from now on",
+    )
     group = parser.add_argument_group("overrides for this run")
     group.add_argument("--base-url", help="server.base_url")
     group.add_argument("--model", help="model.name")
@@ -253,6 +267,19 @@ def _reading_from_flags(args: argparse.Namespace, queries: CodeQueries) -> Readi
     return Reading(intent, "", tuple(tuple(queries.find(name)) for name in names))
 
 
+def change(args: argparse.Namespace, config: Config) -> int:
+    """Fix a test, or undo the last fix."""
+    folder = args.project or Path(".")
+    try:
+        if args.undo:
+            return undo_last(folder, HOME)
+        with open_workspace(folder, config, GRAPH_DIR) as workspace:
+            return fix_test(args.fix, workspace, args.test_python, HOME)
+    except (WorkspaceError, ProjectError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+
 def interview(folder: Path | None, config: Config) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("The interview needs a terminal. See --help for questions as flags.", file=sys.stderr)
@@ -283,6 +310,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Config   {'created' if created else 'ok     '} {path}")
     if args.index:
         return index(args.index)
+    if args.fix is not None or args.undo:
+        try:
+            return change(args, config)
+        except (KeyboardInterrupt, EOFError):
+            print("\nCancelled." + ("" if args.undo else " Nothing was changed."), file=sys.stderr)
+            return 130
     if any((args.ask, args.overview, args.uses, args.calls, args.path, args.show, args.search)):
         try:
             return answer(args, config)

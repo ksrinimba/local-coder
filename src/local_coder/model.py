@@ -107,6 +107,10 @@ class BaseModelClient:
     def list_models(self) -> list[ModelInfo]:
         raise NotImplementedError
 
+    def context_tokens(self) -> int:
+        """The context size of the model that will answer. Fails if it is not loaded."""
+        raise NotImplementedError
+
     def _stream(
         self,
         messages: Sequence[Message],
@@ -325,6 +329,9 @@ class ModelClient(BaseModelClient):
             )
         return ContextSize(configured, "from model.context_tokens")
 
+    def context_tokens(self) -> int:
+        return self.context_size(self.resolve()).tokens
+
     def _stream(
         self,
         messages: Sequence[Message],
@@ -403,6 +410,9 @@ class FakeModelClient(BaseModelClient):
 
     def list_models(self) -> list[ModelInfo]:
         return [ModelInfo("fake", "fake", True, FALLBACK_CONTEXT_TOKENS, FALLBACK_CONTEXT_TOKENS)]
+
+    def context_tokens(self) -> int:
+        return 32768
 
     def _stream(
         self,

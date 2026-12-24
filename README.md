@@ -4,8 +4,9 @@ This is my attempt at creating a coding agent using local SLM/LLM
 
 ## Status
 
-Early development. You can explore and understand existing Python projects. Debugging and writing
-features do not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
+Early development. You can explore and understand existing Python projects, and fix failing tests.
+Writing features does not exist yet. See [the proposal](docs/proposal.md) and the specs for
+[phase 1](docs/phase-1-foundation.md) and [phase 2](docs/phase-2-changes.md).
 
 ## Setup
 
@@ -86,3 +87,22 @@ Flags such as `--model` override it for one run.
 pytest
 ruff check . && ruff format .
 ```
+
+### Fix a failing test
+
+```bash
+local-coder --fix                # choose from the failing tests
+local-coder --fix test_total     # or give a part of the name
+local-coder --undo               # go back to before the last fix
+```
+
+The model gets the failing test and the code that it ran, and proposes a change. The app tries the
+change in a temporary copy of the project and runs all tests there. You see the change and the result,
+and your project is only changed if you say yes. Only a fix that passes the test and breaks no other
+can be applied. Tests themselves are never changed.
+
+- **Python:** the first time, you confirm which Python runs the project's tests. It needs `pytest` and the
+  project's dependencies. Change it later with `--test-python path/to/python`.
+- **Limits on tests:** on macOS, the tests cannot use the network, start apps or write outside the copy.
+  Tests that need this, such as a local server, fail in the copy.
+- **Not possible yet:** test files that cannot be imported, and tests that only fail together with others.

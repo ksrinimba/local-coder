@@ -88,11 +88,11 @@ def show_progress(stage: str, done: int, total: int, unit: str = "files") -> Non
         print(f"\r{stage} {done:,}/{total:,} {unit}", end=end, file=sys.stderr, flush=True)
 
 
-def _note(text: str) -> None:
+def show_note(text: str) -> None:
     print(f"- {text}", file=sys.stderr)
 
 
-def _show_status(text: str) -> None:
+def show_status(text: str) -> None:
     """Show a temporary message on the current line, replacing the one before."""
     if sys.stderr.isatty():
         print(f"\r{text:<40}" + ("" if text else "\r"), end="", file=sys.stderr, flush=True)
@@ -252,10 +252,10 @@ def explain(
     try:
         context = client.context_size(client.resolve()).tokens
         prompt = understand.prepare(
-            reading, queries, client, config, workspace.embedder, context, _note, earlier, keep
+            reading, queries, client, config, workspace.embedder, context, show_note, earlier, keep
         )
         answer.main_code = prompt.main
-        _note(
+        show_note(
             f"Sending {len(prompt.shown)} pieces of code and {len(prompt.outlined)} outlines "
             f"(about {prompt.tokens:,} tokens) to {config.model.name}\n"
         )
@@ -267,16 +267,16 @@ def explain(
             for chunk in chunks:
                 if chunk.kind == "thinking" and not parts:
                     seconds = int(time.monotonic() - started)
-                    _show_status(f"Thinking for {seconds} s (Ctrl-C to cancel)")
+                    show_status(f"Thinking for {seconds} s (Ctrl-C to cancel)")
                 elif chunk.kind == "text":
                     if not parts:
-                        _show_status("")
+                        show_status("")
                     parts.append(report.printable(chunk.text))
                     printer.feed(parts[-1])
                 elif chunk.kind == "end":
                     finish_reason = chunk.finish_reason
     except (ModelError, PromptTooLarge, KeyboardInterrupt) as exc:
-        _show_status("")
+        show_status("")
         answer.text = "".join(parts)
         answer.cancelled = isinstance(exc, KeyboardInterrupt)
         answer.failed = not answer.cancelled

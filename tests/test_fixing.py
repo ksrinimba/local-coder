@@ -97,7 +97,8 @@ def test_fix_apply_and_undo(fix, capsys):
     assert status == 0
     assert "3 tests, 2 failing" in output and "Off by one." in output
     assert "-    return add(prices) * RATE\n+    return (add(prices) - 1) * RATE" in output
-    assert "This works" in output and "Still failing: \n  tests/test_shop.py::test_size" in output
+    assert "1 other test still fails" in output and "\n  tests/test_shop.py::test_size" in output
+    assert "This works" not in output
     assert "(add(prices) - 1)" in source(fix)
     assert requests[0]["max_thinking"] == 512
 
@@ -272,3 +273,10 @@ def test_commands(command, make_project, monkeypatch, capsys):
     assert command("--project", str(root), "--fix") == 130
     assert "Nothing was changed" in capsys.readouterr().err
     assert command("--project", str(root / "missing"), "--undo") == 1
+
+
+def test_works_is_only_said_when_all_tests_pass(fix):
+    test = fix.root / "tests/test_shop.py"
+    test.write_text(test.read_text().replace("size(Line()) == 1", "size(Line()) == 2"))
+    output = fix("total", [GOOD], ["n"])[1]
+    assert "This works: all tests pass." in output and "still fail" not in output

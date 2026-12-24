@@ -109,4 +109,6 @@ can be applied. Tests themselves are never changed.
   project's dependencies. Change it later with `--test-python path/to/python`.
 - **Limits on tests:** on macOS, the tests cannot use the network, start apps or write outside the copy.
   Tests that need this, such as a local server, fail in the copy.
+- **Success rate:** with `flint`, about 1 in 4 realistic bugs in our benchmark,
+  although it fixed all eight of an easier set. Always read the change, above all if other tests still fail.
 - **Not possible yet:** test files that cannot be imported, and tests that only fail together with others.

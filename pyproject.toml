@@ -31,3 +31,6 @@ extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+"benchmark/bugs.py" = ["E501"]  # quotes code from other projects

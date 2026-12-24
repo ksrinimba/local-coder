@@ -39,7 +39,33 @@ prompt differs a little from the one above, but one run is too few to say that t
 second try has not been needed with a real model yet.
 
 This is a small set of one-line bugs in one file, tried once each. Real bugs will be harder. The
-benchmark in step 5 must confirm these numbers.
+benchmark below shows that these numbers do not hold for harder bugs.
+
+### Benchmark with realistic bugs (step 5)
+
+`benchmark/` plants 22 bugs in six projects: 3 wrong lines, 15 with lines missing, and 4 where two
+functions are wrong. 16 are in popular libraries, which a model may know, and 6 in code it cannot have
+seen. "Right" is judged by reading the fixes, because a wrong fix can pass the tests.
+
+| `flint` | Passed the check | Right |
+|---|---|---|
+| Normal workflow (512, then 2,048) | 7 of 22 | 5 of 22 |
+| Shown only the faulty functions | 3 of 21 | 0 of 21 |
+| One try without a thinking limit, 14 bugs | 3 of 14 | 2 of 14 |
+| The same 14 bugs in the normal workflow | 6 of 14 | 4 of 14 |
+
+- **The model is the limit**, more than the choice of code or the thinking limit. Without a limit, 9 of
+  14 tries used all 8,192 output tokens for thinking, at about 4 minutes each.
+- **Results vary.** Bugs fixed in one run failed in another, so small differences mean nothing.
+- **Other failing tests matter.** Two of the seven fixes passed the chosen test while tests broken by the
+  same bug still failed. The app now says "This works" only if all tests pass.
+- **Ranking functions by logic is possible.** Functions that run in failing tests but seldom in passing
+  ones: the faulty one was in the top 8 for 16 of 22 bugs. This could shorten prompts, for a model that
+  can use them.
+- **Writing a test from a description** worked for 6 of 12 bugs. Three tests passed despite the bug, which
+  the app can notice. Three failed for a wrong reason, which only the user can.
+
+Each number is from a single run.
 
 ## User flow
 
@@ -167,8 +193,8 @@ benchmark decides whether switching is worth it.
 2. Run tests confined, read the results, and record which functions ran. *(built: `testing.py`)*
 3. Edits and the Debug workflow as `local-coder --fix TEST`, and `--undo`. *(built)*
 4. Debug in the interview. *(built)*
-5. Benchmark: 15-20 bugs, in several projects, some spanning functions. Run it again for each change
-   of prompt or model.
+5. Benchmark: 22 bugs in several projects, some spanning functions. Run it again for each change
+   of prompt or model. *(built: `benchmark/run.py`; done for `flint`, other models still to compare)*
 6. Add feature.
 
 Each step ends with tests, and stops for review.
@@ -198,5 +224,5 @@ Each step ends with tests, and stops for review.
 ## Open question
 
 **Bugs without a failing test.** Should the app write a test that reproduces a traceback or a described
-problem, and ask you to approve it? This fits the design, but whether `flint` writes such tests well is
-not known. The plan is to measure it in step 5.
+problem, and ask you to approve it? This fits the design, but `flint` does not write such tests
+well enough yet: half of them were right, see the benchmark.

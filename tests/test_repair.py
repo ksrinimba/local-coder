@@ -63,7 +63,7 @@ def test_fix_apply_and_undo(repair, capsys):
     )  # fmt: skip
     output = capsys.readouterr().out
     assert "3 tests, 2 failing" in output and "3 tests, 1 failing" in output
-    assert "This works" in output and "Applied." in output and "Undone." in output
+    assert "This fixes the chosen test" in output and "Applied." in output and "Undone." in output
     assert offered[1][:2] == [TOTAL, SIZE]
     assert repair.file.read_text() == before
     assert not any(label.startswith("Undo") for label in offered[-1])

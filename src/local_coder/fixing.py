@@ -221,9 +221,16 @@ def show_result(found: Attempt) -> None:
     if found.problem:
         print(f"\nNOT WORKING, so it cannot be applied. {printable(found.problem)}")
         return
-    print("\nThis works: the test passes, and so do all tests that passed before.")
-    if found.still_failing:
-        print(f"Still failing: {_listed(found.still_failing)}")
+    if not found.still_failing:
+        print("\nThis works: all tests pass.")
+        return
+    count = len(found.still_failing)
+    print(
+        f"\nThis fixes the chosen test and breaks no other, but {count:,} other "
+        f"{'test still fails' if count == 1 else 'tests still fail'}. If they have the same cause, "
+        "the fix is wrong or incomplete, so read it carefully."
+        f"{_listed(found.still_failing)}"
+    )
 
 
 def show_change(found: Attempt) -> None:

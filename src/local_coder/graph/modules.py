@@ -52,6 +52,10 @@ class ModuleIndex:
         depth = len(PurePosixPath(self.roots[path]).parts)
         return ".".join(parts[depth:]) or "__init__"
 
+    def import_roots(self) -> list[str]:
+        """All folders that code is imported from. "" is the project folder."""
+        return self._all_roots
+
     def search_roots(self, importer: str) -> list[str]:
         """Folders that absolute imports in a file are looked up in, nearest first."""
         own = self.roots[importer]

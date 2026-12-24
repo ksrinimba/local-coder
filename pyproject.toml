@@ -19,6 +19,9 @@ local-coder = "local_coder.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+local_coder = ["trace_plugin/*.py"]  # runs in the project's Python, so it is not a package
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

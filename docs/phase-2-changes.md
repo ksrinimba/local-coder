@@ -18,16 +18,16 @@ something, test runners other than `pytest`, systems other than macOS.
 
 ## What was measured
 
-`flint` got seven bugs, one at a time, planted in scratch copies of `mini-coding-agent`. The prompt
+`flint` got eight bugs, one at a time, planted in scratch copies of `mini-coding-agent`. The prompt
 held one failing test, its output and the code that the test ran. A fix counts only if all tests pass.
 
 | Thinking limit | Edit as search/replace | Edit as whole function |
 |---|---|---|
-| 512 | 5 of 7, 14-18 s | 5 of 7, 16-24 s |
-| 2,048 | 6 of 7, 15-50 s | 6 of 7, 20-56 s, once 264 s |
+| 512 | 6 of 8, 14-18 s | 6 of 8, 16-24 s |
+| 2,048 | 7 of 8, 15-50 s | 7 of 8, 20-56 s, once 264 s |
 
 - **The edit format does not affect success.** Search/replace is faster and can change any line.
-- **All 28 replies could be applied.** The failures were wrong or empty fixes, not
+- **All 32 replies could be applied.** The failures were wrong or empty fixes, not
   broken edits.
 - **All tests must run.** One wrong fix passed the test that the model was shown, but another test that
   the bug had broken still failed.
@@ -59,8 +59,10 @@ If no test fails, it says so. Bugs without a failing test come later: see "Open 
 2. **Confine the tests.** Running tests runs project code, and code the model just wrote. On macOS,
    `sandbox-exec` lets it write only to the copy and a temporary folder, and blocks the network. This
    was checked here: 19 tests passed at normal speed, and a write elsewhere and a connection
-   were refused. Apple calls the tool deprecated, so it is tested at the start of each session. If it
-   fails, every diff needs approval before it is run.
+   were refused. Tests also cannot start apps or background jobs, control other apps, or stop
+   programs that they did not start, because whatever runs those is not confined. Apple calls the tool
+   deprecated, so it is tested at the start of each session. If it fails, every diff needs approval
+   before it is run.
 3. **Apply only on approval.** Each file must still be as it was when copied, otherwise nothing is
    applied. Files are replaced one by one, and all are restored if one fails. Only edits that the app
    made are applied, never files that the tests wrote in the copy.
@@ -83,9 +85,12 @@ a copy, its tests passed while testing the original code. Putting the copy's sou
 ## Running tests
 
 - **Command:** the project's own Python (`.venv` or `venv`, otherwise ask) with `-m pytest`. It is shown,
-  confirmed, and saved in `~/.local-coder/`, never in the project.
+  confirmed, and saved in `~/.local-coder/`, never in the project. *(asking and saving: step 3)*
 - **Limits:** a time limit (default 120 seconds) that stops the whole process group, and a cap on output.
-- **Results** come from pytest's JUnit report, not from reading its text.
+- **Results** come from our own pytest plugin, not from reading pytest's text. JUnit reports, the first
+  idea, do not keep the exact test names that are needed to run a test again.
+- **Incomplete runs** never count as working: a timeout, a crash, tests that disappeared, or tests that
+  imported the original code.
 - **Already failing tests** are recorded first. A fix works if the chosen test passes and no test that
   passed before now fails. Other tests that still fail are listed, as they may have the same cause.
 
@@ -141,7 +146,7 @@ benchmark decides whether switching is worth it.
 ## Build steps
 
 1. Copy, apply and undo, without a model. *(built: `workspace_copy.py`)*
-2. Run tests confined, read the results, and record which functions ran.
+2. Run tests confined, read the results, and record which functions ran. *(built: `testing.py`)*
 3. Edits and the Debug workflow as `local-coder --fix TEST`.
 4. Debug in the interview.
 5. Benchmark: 15-20 bugs, in several projects, some spanning functions. Run it again for each change
@@ -163,6 +168,14 @@ Each step ends with tests, and stops for review.
 - Fixes run in the confined copy before the user sees them (2026-12-23). If the tests cannot be
   confined, every diff needs approval first.
 - Debug starts with failing tests only (2026-12-23).
+
+## TODO for later
+
+- **Where and how tests run** should be configurable: the folder for copies and temporary files, and how
+  the tests are run. Now it is always the system's temporary folder, and the project's own Python.
+- **Which endpoints tests may call** should be configurable, such as a database on this machine. Now
+  the network is blocked completely. As with the test command, these settings must come from the
+  user's own configuration, never from the project.
 
 ## Open question
 

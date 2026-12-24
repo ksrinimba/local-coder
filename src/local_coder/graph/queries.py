@@ -8,16 +8,19 @@ import tomllib
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cache, cached_property
 from itertools import pairwise
 
 from local_coder.graph.derived import in_test_file
 from local_coder.graph.modules import EXTERNAL
-from local_coder.graph.store import USAGE_KINDS, CodeGraph, Edge, EdgeKind, FileRecord, Node
+from local_coder.graph.store import USAGE_KINDS, Access, CodeGraph, Edge, EdgeKind, FileRecord, Node
 from local_coder.project import Project, ProjectError
 
 # When code uses something in several ways, the most telling one is shown.
-KIND_ORDER = ("calls", "inherits", "decorated_by", "overrides", "references", "imports")
+KIND_ORDER = (
+    "calls", "inherits", "decorated_by", "overrides", "references", "imports", "sets", "reads"
+)  # fmt: skip
+ATTRIBUTE_KINDS = ("reads", "sets")
 CONSTRUCTORS = ("__init__", "__new__")
 STOP_WORDS = frozenset(
     "a an and are as at be but by can do does for from get gets how i in into is it its me my of "
@@ -138,6 +141,79 @@ class CodeQueries:
             elif edge.kind != "tests":  # the same information as calls
                 self._out[edge.source_id].append(edge)
                 self._in[edge.target_id].append(edge)
+        self._add_attributes(graph.accesses())
+
+    def _add_attributes(self, accesses: list[Access]) -> None:
+        """Add a node for each attribute of the project's classes, and links from its uses."""
+        setters: dict[tuple[str, str], list[Access]] = defaultdict(list)
+        for item in accesses:
+            if item.owner_id and item.access == "set":
+                setters[item.owner_id, item.name].append(item)
+
+        @cache
+        def home(owner: str, name: str) -> str | None:
+            """The class that an attribute belongs to: the furthest base class that sets it."""
+            family = [owner, *self._closure(owner, bases)]
+            if any(f"{item}.{name}" in self.nodes for item in family):
+                return None  # a method or property, which has its own links
+            return next((item for item in reversed(family) if (item, name) in setters), None)
+
+        bases = defaultdict(list)
+        for source_id, edges in list(self._out.items()):
+            found = [edge.target_id for edge in edges if edge.kind == "inherits"]
+            bases[source_id] = [item for item in found if item in self.nodes]
+        owners: dict[str, set[str]] = defaultdict(set)
+        for owner, name in list(setters):
+            if place := home(owner, name):
+                owners[name].add(place)
+        added = {}
+        for name, places in owners.items():
+            for owner in places:
+                first = setters[owner, name][0]
+                parent = self.nodes[owner]
+                added[f"{owner}.{name}"] = Node(
+                    f"{owner}.{name}", "attribute", name, f"{parent.qualified_name}.{name}",
+                    parent.file, first.line, first.line,
+                )  # fmt: skip
+
+        for item in accesses:
+            if item.name not in owners:
+                continue
+            sure, value = True, item.name
+            if item.access == "given":
+                # Agent(read_only=True) sets Agent.read_only
+                called = {
+                    edge.target_id
+                    for edge in self._out[item.source_id]
+                    if edge.kind == "calls" and edge.line == item.line and edge.target_id
+                }
+                places = {
+                    home(class_id, item.name)
+                    for class_id in called
+                    if self.nodes[class_id].kind == "class" and self._accepts(class_id, item.name)
+                }
+                value = f"{item.name}={item.value or '...'}"
+            elif item.owner_id:
+                places = {home(item.owner_id, item.name)}
+            else:
+                # other.limit: only one class has an attribute with this name
+                places = owners[item.name] if len(owners[item.name]) == 1 else set()
+                sure = False
+            kind = "reads" if item.access == "read" else "sets"
+            for place in places - {None}:
+                target = f"{place}.{item.name}"
+                confidence = "resolved" if sure else "inferred"
+                edge = Edge(item.source_id, target, value, kind, item.line, confidence)
+                self._in[target].append(edge)
+                self._out[item.source_id].append(edge)
+        self.nodes |= added
+
+    def _accepts(self, class_id: str, name: str) -> bool:
+        """Whether a class takes an argument with this name. Without __init__, it has fields."""
+        constructor = self.nodes.get(f"{class_id}.__init__")
+        return constructor is None or bool(
+            re.search(rf"\b{re.escape(name)}\b", constructor.signature or "")
+        )
 
     # Finding things
 
@@ -149,7 +225,12 @@ class CodeQueries:
 
     @cached_property
     def names(self) -> frozenset[str]:
-        return frozenset(node.name for node in self.nodes.values() if node.kind != "external")
+        """Names of code, with attributes only if they cannot be everyday words."""
+        return frozenset(
+            node.name
+            for node in self.nodes.values()
+            if node.kind != "external" and (node.kind != "attribute" or "_" in node.name.strip("_"))
+        )
 
     def is_test(self, node: Node) -> bool:
         return node.file is not None and in_test_file(node.file)
@@ -178,9 +259,19 @@ class CodeQueries:
         raise NameNotFound(f"Nothing in the project is named {name!r}.{hint}")
 
     def matches(self, name: str) -> list[list[Node]]:
-        """Everything that a typed name can refer to, from the closest kind of match."""
+        """Everything that a typed name can refer to, from the closest kind of match.
+
+        Attributes come last, and need a name such as read_only, self.limit or Agent.limit.
+        """
         name = name.strip().removesuffix("()")
-        candidates = [node for node in self.nodes.values() if node.kind != "external"]
+        nodes = [node for node in self.nodes.values() if node.kind != "external"]
+        found = self._matching(name, [node for node in nodes if node.kind != "attribute"])
+        if not found and re.search(r"\w[._]\w", name):
+            attributes = [node for node in nodes if node.kind == "attribute"]
+            found = self._matching(name.removeprefix("self."), attributes)
+        return found
+
+    def _matching(self, name: str, candidates: list[Node]) -> list[list[Node]]:
         tests: list[Callable[[Node], bool]] = [
             lambda node: node.id == name,
             lambda node: self.full_name(node) == name,
@@ -242,7 +333,7 @@ class CodeQueries:
         fields: dict[str, dict[str, float]] = {}
         frequency: Counter[str] = Counter()
         for node in self.nodes.values():
-            if node.kind == "external":
+            if node.kind in ("external", "attribute"):
                 continue
             body = self.source(node) if node.kind in ("function", "method") else ""
             weights: dict[str, float] = {}
@@ -288,6 +379,30 @@ class CodeQueries:
         """The functions and methods defined directly inside classes or modules, in order."""
         inside = [child for node in targets for child in self.contents(node)]
         return [child for child in inside if child.kind in ("function", "method")]
+
+    def fixed_settings(self, node: Node) -> list[tuple[str, list[Node]]]:
+        """Attributes that code sets to a constant, as in Agent(read_only=True).
+
+        Returns each setting as written, with the code that certainly reads it.
+        """
+        found = {}
+        for edge in self._out[node.id]:
+            if edge.kind == "sets" and "=" in edge.target_name and edge.target_name[-3:] != "...":
+                readers = {
+                    link.source_id
+                    for link in self._in[edge.target_id]
+                    if link.kind == "reads" and link.confidence == "resolved"
+                }
+                code = [self.nodes[item] for item in sorted(readers - {node.id})]
+                found[edge.target_name] = [item for item in code if not self.is_test(item)]
+        return list(found.items())
+
+    def attribute_users(self, attribute: Node) -> list[Node]:
+        """The code that reads or sets an attribute, certain links first."""
+        links = [edge for edge in self._in[attribute.id] if edge.kind in ATTRIBUTE_KINDS]
+        links.sort(key=lambda edge: (edge.confidence != "resolved", edge.kind != "reads"))
+        code = dict.fromkeys(self.nodes[edge.source_id] for edge in links)
+        return [node for node in code if node.kind != "class" and not self.is_test(node)]
 
     # Following links
 
@@ -375,7 +490,7 @@ class CodeQueries:
         }
         for edge in self._in[node_id]:
             sure = edge.confidence == "resolved"
-            if edge.kind in USAGE_KINDS:
+            if edge.kind in (*USAGE_KINDS, *ATTRIBUTE_KINDS):
                 yield edge.source_id, edge, sure
             elif first and self.nodes[edge.source_id].file not in used_in_files:
                 yield edge.source_id, self._as_import(edge), sure  # e.g. re-exported

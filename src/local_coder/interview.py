@@ -10,7 +10,7 @@ from typing import Protocol, TypeVar
 
 import questionary
 
-from local_coder import report
+from local_coder import guess, report
 from local_coder.config import Config
 from local_coder.console import (
     ASK_MODEL,
@@ -226,12 +226,25 @@ class Conversation:
             choices = [model, *choices] if for_model else [*choices, model]
             return self.prompts.select(message, choices)
 
+        topic = self._topic() if follow_up else None
         try:
-            reading = read_question(text, self.workspace, choose, follow_up=follow_up)
+            reading = read_question(text, self.workspace, choose, follow_up=follow_up, topic=topic)
         except NameNotFound as exc:
             print(exc)
             return None
         return Request(reading, reading.intent == "open") if reading else None
+
+    def _topic(self) -> tuple[Node, ...] | None:
+        """What "it" means: the code that the last questions were about."""
+        for turn in reversed(self.session.turns):
+            reading = turn.reading(self.queries)
+            if reading and len(reading.targets) == 1:
+                return reading.targets[0]
+            if topic := guess.about(turn.text, self.queries):
+                return topic
+            if not turn.follow_up:
+                break
+        return None
 
     # Answering
 

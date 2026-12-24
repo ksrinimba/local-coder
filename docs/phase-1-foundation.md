@@ -188,6 +188,7 @@ files        path, hash, status (ok | unparsed), error, is_script
 nodes        id, kind, name, qualified_name, file, start_line, end_line, signature, docstring
 edges        source_id, target_id, target_name, kind, line, confidence
 raw_imports  file, source_id, level, module, name, line, typing_only
+accesses     file, source_id, owner_id, name, access (read | set | given), line, value
 meta         key, value
 vectors      category, key (hash of model and text), vector
 ```
@@ -206,6 +207,12 @@ re-indexed. A name defined again in the same file gets `#2`, `#3` and so on.
 
 - **`overrides` edges** link a method to the inherited method it replaces. A call to the parent's
   method may run the override, so "What might break?" must follow these too.
+
+- **Attributes** such as `self.read_only` are stored as `accesses`, found with `ast` alone. When the
+  graph is loaded, each attribute becomes a node with `reads` and `sets` edges. `self.name` belongs to
+  the class or the base class that sets it, and `Agent(read_only=True)` sets `Agent.read_only`. For
+  `other.name`, the class is a guess, so it is only linked if one class has that attribute, and is
+  marked "possibly". `uses` follows these edges; `calls` and `path` do not.
 
 **Building it:** `ast` supplies nodes, line ranges and the places where names are used. `jedi`
 resolves what each name refers to. When `jedi` has no answer, exact matches such as `module.name`
@@ -288,6 +295,10 @@ user chooses it.
    model. Skipped for follow-up questions, which are often too short ("and is that good?").
 5. **Otherwise** the model answers, after a note saying so.
 
+In a follow-up question, "it", "its" or "this class" stands for the code that the last questions were
+about, as in "who calls it?". It only leads to a graph answer if the wording is one the graph can
+answer, so "is it good?" still goes to the model.
+
 Everyday words are often names of code too, such as "read" or "path". They only count as names where
 one is expected ("what does read return?", "the read function"), not in "from being read". Names that
 exist only in tests count only in questions about tests.
@@ -338,6 +349,10 @@ Without a limit, `flint` thinks for 700 to over 4,000 tokens, and neither asking
 nor sending less code changed that. On 9 questions, answers typically took 35 seconds (20 to 97)
 without a limit, and 20 (16 to 25) with the limit of 512 tokens. One reader found no clearly false
 claims in either set.
+
+**Attributes:** if the main code passes a constant, as in `Agent(read_only=True)`, the code that reads
+that attribute is added, unless more than 4 places read it. "Can a delegated child agent write files?"
+used to be answered without the reason. With this, both runs explained that `approve` refuses.
 
 **Tried and dropped:** filling the rest of the prompt with code two calls away. On 9 questions it
 included 20 instead of 17 of the 23 pieces of code needed, but on the 30 questions above it found

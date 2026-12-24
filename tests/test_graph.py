@@ -55,7 +55,13 @@ def build(root):
 
 
 def dump(graph):
-    return graph.files(), graph.nodes(), graph.edges(), sorted(map(str, graph.raw_imports()))
+    return (
+        graph.files(),
+        graph.nodes(),
+        graph.edges(),
+        sorted(map(str, graph.raw_imports())),
+        (graph.accesses()),
+    )
 
 
 def test_nodes_match_hand_written_list(make_project):

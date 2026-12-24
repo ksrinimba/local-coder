@@ -15,6 +15,8 @@ USED_BY = {
     "references": "refers to it",
     "overrides": "overrides it",
     "imports": "imports it",
+    "sets": "sets it",
+    "reads": "reads it",
 }
 USING = {
     "calls": "calls",

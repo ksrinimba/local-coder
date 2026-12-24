@@ -140,28 +140,37 @@ def _search(text: str, workspace: Workspace, tests: bool) -> str:
 
 
 def read_question(
-    text: str, workspace: Workspace, choose: Chooser, *, follow_up: bool = False
+    text: str,
+    workspace: Workspace,
+    choose: Chooser,
+    *,
+    follow_up: bool = False,
+    topic: tuple[Node, ...] | None = None,
 ) -> Reading | None:
     """Work out what a typed question asks. None if there is nobody to choose a suggestion.
 
     The model takes a while, so it only gets a question (with the intent "open") that names no code
-    and matches nothing else, or that the user wants it to answer.
+    and matches nothing else, or that the user wants it to answer. In a follow-up question, "it" is
+    the topic: the code that the conversation is about.
     """
     queries, embedder = workspace.queries, workspace.embedder
     if asked := FOR_MODEL.match(text):
         return Reading("open", text[asked.end() :].strip())
     problem = reading = None
+    for_model = needs_model(text)
+    clear = guess.replace_pronoun(text, topic, queries) if topic else None
     try:
-        reading = match_rules(text, queries)
+        reading = match_rules(clear or text, queries)
     except NameNotFound as exc:
         problem = exc
     if reading and not workspace.config.understand.confirm_match:
         print(f"{reading.question(queries)}\n")
         return reading
     readings = [reading] if reading else guess.suggest(text, queries)
+    if clear and not readings and not for_model and guess.asks_about_code(clear, queries):
+        readings = guess.suggest(clear, queries)
     if problem and not readings:
         raise problem
-    for_model = needs_model(text)
     # Follow-up questions such as "and is that good?" are too short to compare by meaning.
     if not readings and not follow_up and embedder and text.strip() and not for_model:
         try:

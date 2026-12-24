@@ -111,3 +111,18 @@ def test_show(queries):
     )
     contents = report.show(queries, queries.find("app.py"))
     assert "Contents" in contents and "app.py:9" in contents and "return" not in contents
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("who calls it?", "who calls app.Prompt?"),
+        ("show its code", "show app.Prompt's code"),
+        ("what does this class do?", "what does app.Prompt do?"),
+        ("who calls build and what does it call?", None),  # "it" is build
+        ("it's wrong", None),
+        ("who made that's", None),
+    ],
+)
+def test_pronouns(queries, text, expected):
+    assert guess.replace_pronoun(text, tuple(queries.find("Prompt")), queries) == expected

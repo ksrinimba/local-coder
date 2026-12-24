@@ -39,6 +39,7 @@ LOOKUP_SCHEMA = {
 LOOKUP_TOKENS = 1000  # including thinking, so that a hesitant model cannot delay the answer
 SEARCH_RESULTS = 8
 RESULTS_PER_LOOKUP = 2
+MAX_READERS = 4  # pieces of code that read an attribute
 MAX_FACTS = 8  # links listed for each piece of code
 README_CHARACTERS = 2000
 
@@ -164,7 +165,10 @@ def _open_question(
     keep: Sequence[Node],
 ) -> Gathered:
     tests = config.understand.show_tests or asks_about_tests(text)
-    named = [node for group in meaning.names_in(text, queries) for node in group]
+    named = []
+    for node in (node for group in meaning.names_in(text, queries) for node in group):
+        users = queries.attribute_users(node)[:MAX_READERS] if node.kind == "attribute" else []
+        named += users or [node]
     # "Why does it do that?" only makes sense together with the question before it.
     context = f"{earlier[-1][0]} {text}" if earlier else text
     found, problem = meaning.search_or_words(context, queries, embedder, SEARCH_RESULTS, tests)
@@ -183,16 +187,25 @@ def _open_question(
             extra, _ = meaning.search_or_words(search, queries, embedder, RESULTS_PER_LOOKUP, tests)
             primary = _unique([*primary, *extra])
 
-    facts, callees, callers = [], [], []
+    facts, readers, callees, callers = [], [], [], []
     for node in primary:
         uses = queries.uses([node], 1).direct_and_indirect
         calls = queries.calls([node], 1).links
         facts.append(f"{node.qualified_name} ({node.file}:{node.start_line}-{node.end_line})")
         facts += _fact_lines("uses", calls, lambda link: f"{link.node.start_line}")
         facts += _fact_lines("used by", uses, lambda link: f"{link.line}")
+        for setting, found in queries.fixed_settings(node):
+            if 0 < len(found) <= MAX_READERS:  # one that is read everywhere says little
+                names = ", ".join(f"{item.qualified_name} ({_place(item)})" for item in found)
+                facts.append(f"  passes {setting}, which is read by {names}")
+                readers += found
         callees += [link.node for link in calls]
         callers += [link.node for link in uses]
-    return Gathered(text, "\n".join(facts), primary, _unique([*callees, *callers]))
+    return Gathered(text, "\n".join(facts), primary, _unique([*readers, *callees, *callers]))
+
+
+def _place(node: Node) -> str:
+    return f"{node.file}:{node.start_line}-{node.end_line}"
 
 
 def _fact_lines(verb: str, links: list[Link], line: Callable[[Link], str]) -> list[str]:

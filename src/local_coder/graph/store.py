@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 # Increase when the tables or the indexer's output change. Older graphs are then rebuilt.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -35,13 +35,20 @@ CREATE TABLE raw_imports (
     name TEXT, line INTEGER NOT NULL, typing_only INTEGER NOT NULL
 );
 CREATE INDEX raw_imports_file ON raw_imports (file);
+-- Uses of attributes. The class is only known for `self.name`.
+CREATE TABLE accesses (
+    file TEXT NOT NULL, source_id TEXT NOT NULL, owner_id TEXT, name TEXT NOT NULL,
+    access TEXT NOT NULL, line INTEGER NOT NULL, value TEXT NOT NULL
+);
+CREATE INDEX accesses_file ON accesses (file);
 -- Embeddings, keyed by a hash of the model and text, so they can never be out of date.
 CREATE TABLE vectors (
     category TEXT NOT NULL, key TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (category, key)
 );
 """
 
-NodeKind = Literal["module", "class", "function", "method", "constant", "external"]
+# Attributes are not stored as nodes. CodeQueries adds them.
+NodeKind = Literal["module", "class", "function", "method", "constant", "attribute", "external"]
 EdgeKind = Literal[
     "contains",
     "imports",
@@ -52,6 +59,8 @@ EdgeKind = Literal[
     "decorated_by",
     "overrides",
     "tests",
+    "reads",  # these two lead to attributes, and are added by CodeQueries
+    "sets",
 ]
 Confidence = Literal["resolved", "inferred", "unresolved"]
 
@@ -95,6 +104,19 @@ class Edge:
     kind: EdgeKind
     line: int | None
     confidence: Confidence
+
+
+@dataclass(frozen=True)
+class Access:
+    """A use of an attribute."""
+
+    file: str
+    source_id: str
+    owner_id: str | None  # the class, if it is certain
+    name: str
+    access: Literal["read", "set", "given"]  # given: as a keyword argument
+    line: int
+    value: str = ""  # of a keyword argument, if it is a constant
 
 
 @dataclass(frozen=True)
@@ -191,6 +213,12 @@ class CodeGraph:
         rows = self._db.execute("SELECT * FROM raw_imports")
         return [RawImport(*row[:-1], typing_only=bool(row[-1])) for row in rows]
 
+    def accesses(self) -> list[Access]:
+        rows = self._db.execute(
+            "SELECT * FROM accesses ORDER BY file, line, source_id, name, access"
+        )
+        return [Access(*row) for row in rows]
+
     def file_dependencies(self) -> set[tuple[str, str]]:
         """Return (file, other file it uses) pairs."""
         return set(
@@ -219,7 +247,12 @@ class CodeGraph:
         self._db.execute(
             "DELETE FROM edges WHERE source_id IN (SELECT id FROM nodes WHERE file = ?)", (path,)
         )
-        for table, column in (("nodes", "file"), ("raw_imports", "file"), ("files", "path")):
+        for table, column in (
+            ("nodes", "file"),
+            ("raw_imports", "file"),
+            ("accesses", "file"),
+            ("files", "path"),
+        ):
             self._db.execute(f"DELETE FROM {table} WHERE {column} = ?", (path,))
 
     def add_file(
@@ -228,12 +261,16 @@ class CodeGraph:
         nodes: Iterable[Node],
         edges: Iterable[Edge],
         imports: Iterable[RawImport],
+        accesses: Iterable[Access] = (),
     ) -> None:
         self._db.execute("INSERT INTO files VALUES (?, ?, ?, ?, ?)", astuple(record))
         self.add_nodes(nodes)
         self.add_edges(edges)
         self._db.executemany(
             "INSERT INTO raw_imports VALUES (?, ?, ?, ?, ?, ?, ?)", map(astuple, imports)
+        )
+        self._db.executemany(
+            "INSERT INTO accesses VALUES (?, ?, ?, ?, ?, ?, ?)", map(astuple, accesses)
         )
 
     def add_nodes(self, nodes: Iterable[Node]) -> None:

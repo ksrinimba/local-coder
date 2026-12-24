@@ -86,6 +86,21 @@ def test_open_question_includes_found_code_and_what_it_uses(queries):
     assert "test_clip" not in prompt.text
 
 
+def test_code_that_reads_a_fixed_setting_is_included(make_project):
+    source = """
+        class Agent:
+            def __init__(self, read_only=False): self.read_only = read_only
+            def approve(self): return not self.read_only
+        def delegate(): return Agent(read_only=True)
+        """
+    graph = CodeGraph()
+    project = Project(make_project({"agent.py": source}))
+    refresh(project, graph)
+    prompt, *_ = build(Reading("open", "zzz delegate()?"), CodeQueries(graph, project))
+    assert "Agent.approve" in names(prompt.shown)
+    assert "passes read_only=True, which is read by Agent.approve (agent.py:3-3)" in prompt.text
+
+
 def test_lookup_adds_code_the_first_search_missed(queries):
     question = Reading("open", "zzz?")
     assert "clip" not in names(build(question, queries)[0].shown)

@@ -43,7 +43,7 @@ class Reading:
         }[self.intent].format(*(names or [self.text]))
 
 
-_KIND = r"(?:function|method|class|module|file|constant|variable)"
+_KIND = r"(?:function|method|class|module|file|constant|variable|attribute|field|setting)"
 _CODE = r"(?:code|functions?|methods?|class(?:es)?|modules?|files?|parts?|places?|things?|tests?)"
 _CHANGE = (
     r"(?:chang|renam|remov|delet|edit|modify|mov|touch|refactor|rewrit|alter|updat|drop|tweak)"
@@ -57,15 +57,19 @@ _BREAK = (
     r"(?:might |would |could |will |can |may |possibly )*(?:breaks?|fails?|crash(?:es)?|go wrong"
     r"|be affected|is affected|be impacted|happens?|needs? (?:to change|updating))"
 )
-_CALL = r"(?:call|use|import|reference|invoke|need|touch|depend on|rely on)"
+_CALL = r"(?:call|use|read|set|import|reference|invoke|need|touch|depend on|rely on)"
 _USE = rf"{_CALL}(?:,? (?:or|and) {_CALL})*"
 _CALLS = (
-    r"(?:calls|uses|imports|references|invokes|needs|touches|depends? on|relies on|rely on"
-    r"|inherits? from|subclasses|overrides|call|use|import|reference|invoke|pulls in)"
+    r"(?:calls|uses|reads|sets|changes|imports|references|invokes|needs|touches"
+    r"|depends? on|relies on|rely on|inherits? from|subclasses|overrides"
+    r"|call|use|import|reference|invoke|pulls in)"
 )
 _USES = rf"{_CALLS}(?:,? (?:or|and) {_CALLS})*"
-_USING = r"(?:calling|using|importing|referencing|invoking|depending on|relying on)"
-_USED = r"(?:called|used|imported|referenced|invoked|needed)"
+_USING = (
+    r"(?:calling|using|reading|setting|changing|importing|referencing|invoking|depending on"
+    r"|relying on)"
+)
+_USED = r"(?:called|used|read|set|assigned|changed|imported|referenced|invoked|needed)"
 _CALLERS = r"(?:callers?|users?|usages?|uses|references?|dependents|consumers|call sites)"
 _CALLEES = r"(?:callees|dependencies|calls)"
 

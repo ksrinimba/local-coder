@@ -159,6 +159,15 @@ def test_follow_up_that_names_code_gets_suggestions(talk, capsys):
     assert "No uses found outside tests: save, size" in capsys.readouterr().out
 
 
+def test_it_means_the_code_of_the_last_question(talk, capsys):
+    talk("About a function", "middle", "What does it call", "Ask a follow-up", "who calls it?",
+         "Who uses app.middle", "Ask a follow-up", "show it", "Show the code of app.middle",
+         "Ask a follow-up", "is it good?", "Ask a follow-up", "and who calls it?",
+         "Who uses app.middle", "Quit", model=[["Yes."]])  # fmt: skip
+    assert "def middle(): return low()" in capsys.readouterr().out
+    assert talk.requests[0].endswith("is it good?")
+
+
 def test_shown_code_is_not_saved(talk, capsys):
     talk("About a function", "Box.save", "Show its code", "Quit")
     assert "def save(self): ..." in capsys.readouterr().out

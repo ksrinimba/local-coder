@@ -9,9 +9,10 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from local_coder.graph.attributes import accesses
 from local_coder.graph.derived import override_edges, test_edges
 from local_coder.graph.modules import EXTERNAL, ModuleIndex
-from local_coder.graph.store import CodeGraph, Edge, FileRecord, Node, RawImport
+from local_coder.graph.store import Access, CodeGraph, Edge, FileRecord, Node, RawImport
 from local_coder.graph.usages import RESOLVER, UsageLinker, linkable_names
 from local_coder.project import Project
 
@@ -73,6 +74,7 @@ class _FileIndexer:
         self.nodes: dict[str, Node] = {}
         self.edges: list[Edge] = []
         self.imports: list[RawImport] = []
+        self.accesses: list[Access] = []
         self.is_script = False
 
     def module(self, docstring: str | None = None) -> Node:
@@ -95,6 +97,7 @@ class _FileIndexer:
         module = self.module(_docstring(tree))
         self.nodes[module.id] = module
         self._visit(tree, module)
+        self.accesses = accesses(self.path, tree, self.nodes.values())
 
     def _add(self, parent: Node, node: Node) -> None:
         self.nodes[node.id] = node
@@ -207,6 +210,7 @@ def _index_file(graph: CodeGraph, path: str, source: bytes, digest: str) -> None
         indexer.nodes.values(),
         indexer.edges,
         indexer.imports,
+        indexer.accesses,
     )
 
 

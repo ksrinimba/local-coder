@@ -16,7 +16,7 @@ Target = tuple[Node, ...]
 MOST = 5  # suggestions to show
 CLOSE = 0.86  # how similar a misspelt name must be
 
-_KIND = r"(?:function|method|class|module|file|constant)s?"
+_KIND = r"(?:function|method|class|module|file|constant|attribute|field|setting)s?"
 # After these, an everyday word is probably a name: "what does read return?".
 _BEFORE_NAME = re.compile(
     rf"\b(?:calls?|called|calling|callers of|uses?|using|users of|show|about|does|do|did|of"
@@ -24,13 +24,22 @@ _BEFORE_NAME = re.compile(
     rf"|edit|modify|update|rewrite|refactor|move|fix|explain|{_KIND}) $",
     re.IGNORECASE,
 )
-_KIND_AFTER = re.compile(r" (?:function|method|class|module|file|constant)\b", re.IGNORECASE)
+_KIND_AFTER = re.compile(
+    r" (?:function|method|class|module|file|constant|attribute|field|setting)\b", re.IGNORECASE
+)
 # Words about code. They are names only if marked as code: `callers` or callers().
 _ABOUT_CODE = re.compile(
     rf"{_KIND}|callers?|callees|calls?|uses?|users?|tests?|codes?|names?|this|that|it|them|these",
     re.IGNORECASE,
 )
 _LINK = re.compile(r"\b(?:and|or|to|from|than|with|by) $", re.IGNORECASE)
+
+_PRONOUN = re.compile(
+    rf"\b(?:(?P<owner>its|their)|(?P<thing>(?:this|that|the same) {_KIND}(?:'s)?)"
+    r"|it|this|that|them)\b"
+    r"(?!')",  # not "it's" or "that's"
+    re.IGNORECASE,
+)
 
 _CUES: dict[Intent, str] = {
     "methods": r"\bmethods\b",
@@ -42,6 +51,30 @@ _CUES: dict[Intent, str] = {
     "uses": r"\b(?:who|anyone|anything|callers?|call(?:s|ed|ing)?|us(?:es?|ed|ers?|ages?|ing)"
     r"|break|chang\w*|renam\w*|remov\w*|delet\w*|affect\w*|impact|tests?|cover\w*)\b",
 }
+
+
+def about(text: str, queries: CodeQueries) -> Target | None:
+    """The code that text is about, if it names exactly one thing."""
+    _, found = _find_code(text, queries)
+    return found[0][0] if len(found) == 1 and len(found[0]) == 1 else None
+
+
+def replace_pronoun(text: str, topic: Target, queries: CodeQueries) -> str | None:
+    """Put the name of the topic in place of "it" or "this class". None if that is not clear."""
+    match = _PRONOUN.search(text)
+    masked, _ = _find_code(text, queries)
+    # In "who calls build and what does it call?", "it" is build and not the topic.
+    if not match or "NAME" in _PRONOUN.split(masked, maxsplit=1)[0]:
+        return None
+    name = queries.full_name(topic[0])
+    owner = match["owner"] or (match["thing"] or "").endswith("'s")
+    return f"{text[: match.start()]}{name}{chr(39) + 's' if owner else ''}{text[match.end() :]}"
+
+
+def asks_about_code(text: str, queries: CodeQueries) -> bool:
+    """Whether the wording around a name is one that the graph can answer."""
+    masked, _ = _find_code(text, queries)
+    return any(re.search(pattern, masked, re.IGNORECASE) for pattern in _CUES.values())
 
 
 def suggest(text: str, queries: CodeQueries) -> list[Reading]:
@@ -68,7 +101,7 @@ def suggest(text: str, queries: CodeQueries) -> list[Reading]:
 
 def _ranked(masked: str, target: Target, queries: CodeQueries) -> list[Intent]:
     kinds: list[Intent] = ["uses", "show", "calls"]
-    if target[0].kind == "constant":
+    if target[0].kind in ("constant", "attribute"):
         kinds.remove("calls")
     if target[0].kind == "class" and queries.methods(target):
         kinds.insert(1, "methods")

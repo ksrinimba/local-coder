@@ -62,9 +62,11 @@ If no test fails, it says so. Bugs without a failing test come later: see "Open 
    were refused. Apple calls the tool deprecated, so it is tested at the start of each session. If it
    fails, every diff needs approval before it is run.
 3. **Apply only on approval.** Each file must still be as it was when copied, otherwise nothing is
-   applied. Files are replaced one by one, and all are restored if one fails.
-4. **Undo.** The original files are kept in `~/.local-coder/changes/` (private, like sessions). Undo
-   refuses if a file has changed since.
+   applied. Files are replaced one by one, and all are restored if one fails. Only edits that the app
+   made are applied, never files that the tests wrote in the copy.
+4. **Undo.** The original files are kept in `~/.local-coder/changes/` (private, like sessions), as
+   plain files that can also be copied back by hand. They are saved before the project is touched, so
+   Undo also works after a crash. It refuses if a file has changed since.
 5. **Never:** commit, install packages, edit outside the project, or take the test command from the
    project without asking.
 
@@ -74,7 +76,9 @@ the model, which runs on this machine.
 **Does the copy behave like the project?** The chosen test must fail in the copy in the same way. If it
 does not, for example because it needs an ignored file or a local server, the app says so and
 stops. It also checks that the tests import the copy, since an installed package can point back to the
-original folder.
+original folder. This happens with `local-coder` itself, which is installed with `pip install -e`: in
+a copy, its tests passed while testing the original code. Putting the copy's source folders in
+`PYTHONPATH` fixes it, so tests are always run that way.
 
 ## Running tests
 
@@ -136,7 +140,7 @@ benchmark decides whether switching is worth it.
 
 ## Build steps
 
-1. Copy, apply and undo, without a model.
+1. Copy, apply and undo, without a model. *(built: `workspace_copy.py`)*
 2. Run tests confined, read the results, and record which functions ran.
 3. Edits and the Debug workflow as `local-coder --fix TEST`.
 4. Debug in the interview.
@@ -153,6 +157,12 @@ Each step ends with tests, and stops for review.
 - [ ] A fix that breaks another test is never shown as working.
 - [ ] Ctrl-C at any point leaves no changed files, running tests or temporary copies.
 - [ ] The benchmark results are recorded here, including the failures.
+
+## Decisions
+
+- Fixes run in the confined copy before the user sees them (2026-12-23). If the tests cannot be
+  confined, every diff needs approval first.
+- Debug starts with failing tests only (2026-12-23).
 
 ## Open question
 

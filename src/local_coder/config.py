@@ -27,8 +27,9 @@ timeout_seconds = 300
 # Model name as shown by `local-coder --check`. It must be loaded in LM Studio.
 name = ""
 temperature = 0.2
-# Includes any "thinking" the model does before it answers.
-max_output_tokens = 4096
+# Includes any "thinking" the model does before it answers, which can take thousands of tokens.
+# At most half of the context is used for output.
+max_output_tokens = 8192
 # "auto" reads the loaded context size from LM Studio, or set a number.
 context_tokens = "auto"
 
@@ -37,6 +38,9 @@ context_tokens = "auto"
 max_graph_depth = 2
 # Let the model request extra code once for free-text questions.
 allow_model_lookup = true
+# Most tokens of code and facts to send with a question. More can improve answers, but the model
+# takes longer to start: about 15 seconds for 12000 tokens at 800 tokens per second.
+max_prompt_tokens = 12000
 # Show how a typed question (--ask) was understood, and wait for a yes before answering it.
 confirm_match = true
 # Embedding model that suggests how to read unusual questions and improves --search.
@@ -62,7 +66,7 @@ class ServerConfig:
 class ModelConfig:
     name: str = ""
     temperature: float = 0.2
-    max_output_tokens: int = 4096
+    max_output_tokens: int = 8192
     context_tokens: int | None = None  # None means "auto"
 
 
@@ -70,6 +74,7 @@ class ModelConfig:
 class UnderstandConfig:
     max_graph_depth: int = 2
     allow_model_lookup: bool = True
+    max_prompt_tokens: int = 12000
     confirm_match: bool = True
     intent_model: str = "text-embedding-nomic-embed-text-v1.5"
     show_tests: bool = False
@@ -150,6 +155,7 @@ VALIDATORS = {
     "model.context_tokens": _context_tokens,
     "understand.max_graph_depth": _positive_int,
     "understand.allow_model_lookup": _boolean,
+    "understand.max_prompt_tokens": _positive_int,
     "understand.confirm_match": _boolean,
     "understand.intent_model": _name,
     "understand.show_tests": _boolean,

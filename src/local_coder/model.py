@@ -117,9 +117,14 @@ class BaseModelClient:
         max_tokens: int,
         *,
         schema: dict[str, Any] | None = None,
+        most_tokens: int | None = None,
     ) -> Iterator[Chunk]:
-        """Stream a reply. Retries once if thinking used up the whole output limit."""
-        for limit in (max_tokens, max_tokens * 2):
+        """Stream a reply. Retries once if thinking used up the whole output limit.
+
+        The retry allows twice as much output, but no more than most_tokens if that is given.
+        """
+        larger = min(max_tokens * 2, most_tokens or max_tokens * 2)
+        for limit in (max_tokens, larger) if larger > max_tokens else (max_tokens,):
             has_text = False
             end = Chunk("end")
             for chunk in self._stream(messages, limit, schema):
@@ -139,13 +144,18 @@ class BaseModelClient:
         )
 
     def choose(
-        self, messages: Sequence[Message], schema: dict[str, Any], max_tokens: int
+        self,
+        messages: Sequence[Message],
+        schema: dict[str, Any],
+        max_tokens: int,
+        *,
+        most_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Get JSON matching schema, which must describe an object. Retries once if invalid."""
         conversation = list(messages)
         problem = ""
         for _ in range(2):
-            chunks = self.chat(conversation, max_tokens, schema=schema)
+            chunks = self.chat(conversation, max_tokens, schema=schema, most_tokens=most_tokens)
             raw = "".join(chunk.text for chunk in chunks if chunk.kind == "text")
             try:
                 value = json.loads(raw)

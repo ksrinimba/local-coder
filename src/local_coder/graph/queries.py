@@ -252,13 +252,26 @@ class CodeQueries:
 
     def source(self, node: Node) -> str:
         """The source of a piece of code, or "" if its file cannot be read."""
-        if node.file not in self._lines:
+        return "\n".join(self._file_lines(node.file)[node.start_line - 1 : node.end_line])
+
+    def _file_lines(self, path: str) -> list[str]:
+        if path not in self._lines:
             try:
-                text = self.project.read_bytes(node.file).decode("utf-8", "replace")
+                text = self.project.read_bytes(path).decode("utf-8", "replace")
             except (OSError, ProjectError):
                 text = ""
-            self._lines[node.file] = re.split(r"\r\n|\r|\n", text)
-        return "\n".join(self._lines[node.file][node.start_line - 1 : node.end_line])
+            self._lines[path] = re.split(r"\r\n|\r|\n", text)
+        return self._lines[path]
+
+    @cached_property
+    def line_counts(self) -> dict[str, int]:
+        lines = {record.path: self._file_lines(record.path) for record in self.files}
+        return {path: len(found) - (found[-1] == "") for path, found in lines.items()}
+
+    def contents(self, node: Node) -> list[Node]:
+        """What is defined directly inside a module or class, in order."""
+        found = [self.nodes[child] for child in self._children[node.id]]
+        return sorted(found, key=lambda child: child.start_line)
 
     # Following links
 

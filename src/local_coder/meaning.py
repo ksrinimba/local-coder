@@ -14,7 +14,7 @@ from operator import mul
 from local_coder.graph.queries import AmbiguousName, CodeQueries, Match, NameNotFound
 from local_coder.graph.store import CodeGraph, Node
 from local_coder.intent import Reading, looks_like_code
-from local_coder.model import BaseModelClient
+from local_coder.model import BaseModelClient, ModelError
 
 BATCH = 64
 MAX_CODE_CHARACTERS = 1500  # the start of a function says most; the model reads 2,048 tokens
@@ -212,6 +212,11 @@ def _mask_names(text: str, queries: CodeQueries) -> tuple[str, tuple[tuple[Node,
     return re.sub(r"[\w`'\"./:()]+", replace, text), tuple(targets)
 
 
+def names_in(text: str, queries: CodeQueries) -> tuple[tuple[Node, ...], ...]:
+    """The code that a question mentions by name."""
+    return _mask_names(text, queries)[1]
+
+
 # Searching code
 
 
@@ -248,3 +253,18 @@ def search(
     named = {name for name in mentioned if looks_like_code(name) or len(mentioned) == 1}
     matches.sort(key=lambda match: (match.node.name not in named, -match.score, match.node.id))
     return matches[:limit]
+
+
+def search_or_words(
+    text: str, queries: CodeQueries, embedder: Embedder | None, limit: int, with_tests: bool
+) -> tuple[list[Node], ModelError | None]:
+    """Search by meaning, or by words if that is off or not possible, and say why it was not."""
+    problem = None
+    if embedder:
+        try:
+            matches = search(text, queries, embedder, limit, with_tests=with_tests)
+            return [match.node for match in matches], None
+        except ModelError as exc:
+            problem = exc
+    matches = queries.search(text, limit, with_tests=with_tests)
+    return [match.node for match in matches], problem

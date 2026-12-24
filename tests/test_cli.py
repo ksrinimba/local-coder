@@ -1,7 +1,7 @@
 import pytest
 
 from local_coder import cli
-from local_coder.model import ModelClient, ModelInfo, ServerUnavailable
+from local_coder.model import Chunk, ModelClient, ModelError, ModelInfo, ServerUnavailable
 
 MODELS = [ModelInfo("idle", "idle", False), ModelInfo("coder", "coder", True, 16000, 32768)]
 
@@ -29,9 +29,9 @@ def test_check_lists_models_when_none_is_set(run, capsys):
     assert output.index("coder (loaded") < output.index("idle (not loaded")
 
 
-def test_check_rejects_output_limit_larger_than_context(run, capsys):
-    assert run("--check", "--model", "coder", "--max-output-tokens", "16000") == 1
-    assert "leaves no room" in capsys.readouterr().out
+def test_check_shows_that_output_is_limited_to_half_the_context(run, capsys):
+    assert run("--check", "--model", "coder", "--max-output-tokens", "16000") == 0
+    assert "8,000 tokens at most, half of the context" in capsys.readouterr().out
 
 
 def test_check_reports_unreachable_server(run, monkeypatch, capsys):
@@ -112,6 +112,29 @@ def ask(run, make_project, tmp_path, monkeypatch):
     return ask
 
 
+END = Chunk("end", finish_reason="stop")
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """Let the model reply with these chunks. An exception is raised in its place."""
+
+    def answers(*chunks):
+        def stream(self, messages, max_tokens, schema):
+            if schema:
+                yield from (Chunk("text", '{"searches": []}'), END)
+                return
+            for chunk in chunks:
+                if isinstance(chunk, Exception):
+                    raise chunk
+                yield chunk
+
+        monkeypatch.setattr(ModelClient, "resolve", lambda self: MODELS[1])
+        monkeypatch.setattr(ModelClient, "_stream", stream)
+
+    return answers
+
+
 def test_ask_confirms_before_answering(ask, capsys):
     assert ask("who calls low?", "what", "") == 0
     output = capsys.readouterr().out
@@ -119,10 +142,11 @@ def test_ask_confirms_before_answering(ask, capsys):
     assert "middle  calls it  a.py:2" in output
 
 
-def test_ask_can_be_declined(ask, capsys):
-    assert ask("who calls low?", "m") == 1
+def test_ask_can_go_to_the_model_instead(ask, answers, capsys):
+    answers(Chunk("text", "Because."), END)
+    assert ask("who calls low?", "m") == 0
     output = capsys.readouterr().out
-    assert "needs the model" in output and "Used directly by" not in output
+    assert "Because." in output and "Used directly by" not in output
 
 
 def test_ask_without_confirmation(ask, tmp_path, capsys):
@@ -147,16 +171,48 @@ def test_ask_offers_suggestions(ask, monkeypatch, capsys):
     assert "1 Python file" in capsys.readouterr().out
 
 
-def test_ask_says_when_a_model_is_needed(ask, monkeypatch, capsys):
+def test_ask_says_when_the_model_is_used(ask, answers, monkeypatch, capsys):
     monkeypatch.setattr(cli.meaning, "suggest", None)  # not consulted for a clear case
+    answers(Chunk("thinking", "hmm"), Chunk("text", "See a.py:1"), Chunk("text", "."), END)
+    assert ask("why does low exist?") == 0
+    output = capsys.readouterr().out
+    assert "cannot answer this question, so the model will" in output
+    assert output.endswith("See a.py:1.\n") and "hmm" not in output
+
+
+def test_explain_warns_about_wrong_references(ask, answers, capsys):
+    answers(Chunk("text", "\x1b[31mSee a.py:77."), END)
+    assert ask("why does low exist?") == 0
+    output = capsys.readouterr().out
+    assert "a.py:77: no such lines in that file" in output and "\x1b" not in output
+
+
+def test_explain_reports_unfinished_answers(ask, answers, capsys):
+    answers(Chunk("text", "Partly"), Chunk("end", finish_reason="length"))
+    assert ask("why does low exist?") == 0
+    assert "cut off" in capsys.readouterr().out
+    answers(Chunk("text", "Partly"), ModelError("Lost the connection"))
     assert ask("why does low exist?") == 1
-    assert "needs the model" in capsys.readouterr().out
+    captured = capsys.readouterr()
+    assert "Partly" in captured.out and "incomplete" in captured.out
+    assert "Lost the connection" in captured.err
+
+
+def test_explain_adds_to_an_answer_from_the_graph(
+    run, answers, make_project, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(cli, "GRAPH_DIR", tmp_path / "graphs")
+    root = make_project({"a.py": "def low(): ...\ndef top(): low()"})
+    answers(Chunk("text", "In words."), END)
+    assert run("--project", str(root), "--uses", "low", "--explain") == 0
+    output = capsys.readouterr().out
+    assert output.index("Used directly by") < output.index("In words.")
 
 
 def test_ask_without_the_embedding_model(ask, capsys):
     assert ask("tell me what this lot is about") == 1
     captured = capsys.readouterr()
-    assert "needs the model" in captured.out
+    assert "No model is set" in captured.err
     assert "only checked for known wordings. Could not reach it" in captured.err
 
 

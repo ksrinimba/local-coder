@@ -5,7 +5,7 @@ This is my attempt at creating a coding agent using local SLM/LLM
 ## Status
 
 Early development. The config file, LM Studio client (`--check`), code graph (`--index`) and questions
-answered from the graph (`--ask`, `--uses` and others) work. The interview and explanations by the model do not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
+answered from the graph (`--ask`, `--uses` and others) and explanations by the model work. The interview does not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
 
 ## Setup
 
@@ -33,8 +33,9 @@ local-coder --path main Cart.pay
 local-coder --search "how are discounts applied?"
 ```
 
-`--ask` shows how it understood the question and waits for a yes. If the question needs explaining
-by the model, it says so. With `text-embedding-nomic-embed-text-v1.5` loaded in LM Studio, it also
+`--ask` shows how it understood the question and waits for a yes. Questions the code graph cannot
+answer, such as "why does clip exist?", go to the model, which gets the relevant code and cites the
+lines it used. Add `--explain` to any other question to have the model explain the answer. With `text-embedding-nomic-embed-text-v1.5` loaded in LM Studio, it also
 suggests readings for unusual wordings, and `--search` works by meaning. The first search of a
 project then takes longer (about 30 seconds for pytest). Without that model, only common wordings
 are recognised and `--search` matches words.

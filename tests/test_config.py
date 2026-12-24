@@ -26,7 +26,7 @@ def test_precedence_is_flags_then_file_then_defaults(tmp_path):
     config = load(path, {"model.name": "flag"})
     assert config.model.name == "flag"
     assert config.model.temperature == 0.5
-    assert config.model.max_output_tokens == 4096
+    assert config.model.max_output_tokens == 8192
 
 
 def test_context_tokens_and_url_are_normalised(tmp_path):

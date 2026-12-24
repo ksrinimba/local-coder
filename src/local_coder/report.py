@@ -1,5 +1,6 @@
 """Turn query results into plain text."""
 
+import unicodedata
 from collections.abc import Iterable, Sequence
 
 from local_coder.graph.queries import Calls, CodeQueries, Link, Match, Overview, Uses
@@ -20,6 +21,11 @@ USING = {
     "decorated_by": "decorated by",
     "references": "refers to",
 }
+
+
+def printable(text: str) -> str:
+    """Remove control characters, which could change the terminal, from project or model text."""
+    return "".join(char for char in text if char in "\n\t" or unicodedata.category(char) != "Cc")
 
 
 def _place(node: Node) -> str:

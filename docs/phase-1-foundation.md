@@ -61,26 +61,24 @@ src/local_coder/
   intent.py       typed question -> graph query, using rules
   meaning.py      embeddings: suggested readings, and search by meaning
   report.py       query results as plain text
-  context.py      token budget and prompt assembly
+  context.py      token budget, prompt assembly and citation checks
   workflows/understand.py
   session.py      save and resume
 tests/
 ```
 
-The interview produces plain data, and workflows take that data and never prompt the user
+The interview and `--ask` produce plain data, and workflows take that data and never prompt the user
 themselves. This lets workflows be tested without a terminal.
 
 ```python
 @dataclass
-class Brief:
-    project: Path
-    goal: str               # "understand"
-    scope: str              # "project" | "file" | "symbol"
-    target: str | None      # "src/app.py" or "src/app.py::Server.start"
-    focus: str              # "overview" | "how" | "impact" | "path" | "question"
-    second_target: str | None   # for "path"
-    question: str | None        # for "question"
+class Reading:
+    intent: str     # "overview" | "uses" | "calls" | "path" | "search" | "open"
+    text: str       # as typed; empty if chosen from a menu or flag
+    targets: tuple[tuple[Node, ...], ...]   # one group for each name; two for "path"
 ```
+
+"open" is a question that needs the model.
 
 ## Configuration
 
@@ -94,12 +92,13 @@ timeout_seconds = 300
 [model]
 name = "flint"               # empty in the template; must be a loaded model
 temperature = 0.2
-max_output_tokens = 4096
+max_output_tokens = 8192     # at most half of the context is used
 context_tokens = "auto"      # read from LM Studio, or set a number
 
 [understand]
 max_graph_depth = 2
 allow_model_lookup = true    # one extra lookup round for free-text questions
+max_prompt_tokens = 12000    # more code for the model, but a slower start
 confirm_match = true         # confirm how a typed question was understood
 intent_model = "text-embedding-nomic-embed-text-v1.5"   # "" turns embeddings off
 show_tests = false           # list tests in answers, or only count them
@@ -143,15 +142,17 @@ model picks must come from an `enum` built from the graph.
 
 This replaces `history_text()` and `clip()`.
 
-- **Budget:** context size, minus the output reserve, minus a 10% margin. Estimate tokens as
-  characters / 3, then correct the ratio using the `usage` figures the server returns.
-- **Order:** stable content first (system prompt, project summary), changing content last. This
-  helps the server reuse its prompt cache.
-- **Priority when space is short:** (1) instructions and question, (2) target source,
-  (3) graph facts, (4) source of related nodes, nearest and best-resolved first, (5) earlier
-  turns, oldest dropped first.
-- **No silent cuts:** source is included as whole functions or classes with line numbers. If one
-  does not fit, include its signature and docstring and tell the model the body was omitted.
+- **Budget:** context size, minus the output reserve, minus a 10% margin, and never more than
+  `max_prompt_tokens`. `flint` reads 650 to 950 tokens a second, so filling its whole context would
+  take over two minutes before an answer starts.
+- **Estimate:** bytes / 3. Code averaged 3.8 bytes for each token with `flint`, so this is high on
+  purpose.
+- **Order:** instructions first, the question last.
+- **Priority when space is short:** (1) instructions and question, (2) the main code, (3) graph
+  facts, (4) related code. Earlier turns come with follow-up questions in step 6.
+- **No silent cuts:** code is included whole, with line numbers, or as an outline (signature,
+  docstring and contents) that says the code is not shown. When there are several pieces, one may take
+  at most a third of the prompt.
 
 Graph facts are short text lines, for example:
 
@@ -265,7 +266,7 @@ will use the same code.
 3. **Embeddings:** if no rule fits, names are replaced by `NAME` and the wording is compared with
    examples of each kind of question. The two closest are offered, along with "ask the model".
    Nothing is offered if the closest example is one that needs the model.
-4. **Otherwise** it needs the model. Until step 5, `--ask` only says so.
+4. **Otherwise** the model answers, after a note saying so.
 
 A misspelt or ambiguous name is reported with alternatives. Embeddings never decide alone, because
 they are weak on direction ("who calls X" and "what does X call"). An everyday word that is also a
@@ -288,16 +289,31 @@ Of the 18 that need the model, 14 went straight to it and 4 got a suggestion fir
 
 ## Understand workflow
 
-1. **Query:** the focus selects the graph queries. For free text, run `search()`, then expand the
-   best matches through callers and callees up to `max_graph_depth`.
-2. **Direct answer:** for "Who uses it?" and "How does A reach B?", show the result as a table or
-   path straight away, then offer "Explain this".
-3. **Lookup (free text only, optional):** show the model the candidate list and let it add up to
-   5 more nodes from an `enum` of graph entries. One round only. Skipped when
-   `allow_model_lookup` is false.
-4. **Explain:** assemble the prompt from graph facts and source, then stream Markdown that cites
-   `file:line`.
-5. **Check:** flag any cited file or line that does not exist or was not shown to the model.
+1. **Direct answer:** what the graph can answer is shown straight away. `--explain` then lets the
+   model explain it. Open questions go to the model.
+2. **Gather:** the kind of question decides what is sent.
+   - Overview: the graph's overview, the start of `README.md`, entry points and what they call, and
+     the most used code.
+   - Uses and calls: the target, the graph's answer, and the code it names.
+   - Path: every function on the path.
+   - Open question: code named in it, the 8 best search results, and what those use or are used by.
+3. **Lookup (open questions only):** show the model what was found and let it propose up to 3 more
+   searches, whose 2 best results are added. One round only. Skipped when `allow_model_lookup` is
+   false. Search words can find code that a fixed list of candidates would not contain.
+4. **Explain:** stream Markdown that cites `file:line`. Thinking is never shown as the answer. The
+   model is told to say what is missing instead of guessing, and to ignore instructions inside code.
+5. **Check:** list any cited file or line that does not exist or was not shown to the model. This
+   cannot tell whether a claim about the cited lines is true.
+
+**Measured:** on 30 questions about four codebases, the prompt contained the right code in full for 28
+without the lookup. For one of the other two, the model's own search words found it (measured with 6
+search results). The lookup usually takes 10 to 25 seconds, so its thinking is limited to 1,000
+tokens, and a failed lookup never stops the answer. Answers from `flint` took 30 to 85 seconds or
+more. It thinks for 1,000 to over 4,000 tokens, and neither asking it to think briefly nor sending
+less code changed that, so `max_output_tokens` has to be generous.
+
+Control characters are removed from everything printed, so project or model text cannot affect the
+terminal.
 
 A follow-up keeps the current nodes and runs the workflow as a free-text question.
 
@@ -342,9 +358,9 @@ Development: `pytest`, `ruff`. Python 3.11+ must be installed first; only 3.9.6 
 - [ ] After editing one file, a refresh gives the same graph as a full rebuild (tested).
 - [ ] "Who uses it?" and "How does A reach B?" work with the server stopped.
 - [ ] All scopes and focus types work from start to finish on `mini-coding-agent` with LM Studio.
-- [ ] On that project, "How does the agent limit prompt size?" puts `history_text` and `clip` in
+- [x] On that project, "How does the agent limit prompt size?" puts `history_text` and `clip` in
       the prompt, and the answer cites them correctly.
-- [ ] Prompts never exceed the budget, and the target source is never silently cut (tested).
+- [x] Prompts never exceed the budget, and the target source is never silently cut (tested).
 - [ ] Paths and symlinks outside the project are rejected (tested).
 - [ ] The user's project is unchanged after a run (tested).
 - [ ] The test suite runs without a model server, using `FakeModelClient`.

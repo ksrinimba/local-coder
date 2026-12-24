@@ -11,7 +11,7 @@ from typing import Literal
 from local_coder.graph.queries import AmbiguousName, CodeQueries, NameNotFound
 from local_coder.graph.store import Node
 
-Intent = Literal["overview", "uses", "calls", "path", "search"]
+Intent = Literal["overview", "uses", "calls", "path", "search", "open"]  # open: needs the model
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class Reading:
             "calls": "What does {} call and use?",
             "path": "How does {} reach {}?",
             "search": "Which code best matches: {}",
+            "open": "{}",
         }[self.intent].format(*(names or [self.text]))
 
 

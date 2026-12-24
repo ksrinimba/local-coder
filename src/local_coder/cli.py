@@ -17,6 +17,7 @@ from local_coder.config import (
     create_if_missing,
     load,
 )
+from local_coder.context import MARGIN, PromptTooLarge, check_citations, output_limit
 from local_coder.graph.indexer import refresh
 from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, graph_path
@@ -24,9 +25,9 @@ from local_coder.intent import Reading, asks_about_tests, match_rules, needs_mod
 from local_coder.meaning import Embedder
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
 from local_coder.project import Project, ProjectError
+from local_coder.workflows import understand
 
 GRAPH_DIR = DEFAULT_CONFIG_PATH.parent / "graphs"
-NEEDS_MODEL = "It needs the model, and explanations by the model are not built yet."
 
 FLAG_SETTINGS = {
     "base_url": "server.base_url",
@@ -70,6 +71,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--path", nargs=2, metavar=("FROM", "TO"), help="how does one function reach another?"
     )
     question.add_argument("--search", metavar="TEXT", help="find code by name or description")
+    group.add_argument(
+        "--explain", action="store_true", help="also let the model explain the answer"
+    )
     group.add_argument("--depth", type=int, help="understand.max_graph_depth for this run")
     group = parser.add_argument_group("overrides for this run")
     group.add_argument("--base-url", help="server.base_url")
@@ -112,12 +116,10 @@ def check(config: Config, client: ModelClient) -> int:
         print("         LM Studio did not say whether this model is loaded.")
 
     context = client.context_size(model)
-    output = config.model.max_output_tokens
+    output = output_limit(context.tokens, config.model.max_output_tokens)
+    note = "" if output == config.model.max_output_tokens else ", half of the context"
     print(f"Context  {context.tokens:,} tokens ({context.note})")
-    print(f"Output   {output:,} tokens at most")
-    if output >= context.tokens:
-        print("\nmodel.max_output_tokens leaves no room for a prompt. Lower it.")
-        return 1
+    print(f"Output   {output:,} tokens at most{note}")
     return 0
 
 
@@ -189,17 +191,76 @@ def answer(args: argparse.Namespace, config: Config) -> int:
         model = config.understand.intent_model
         embedder = Embedder(client, model, graph, _show_progress) if model else None
         try:
-            reading = (
-                read_question(args.ask, queries, embedder, config.understand.confirm_match)
-                if args.ask
-                else _reading_from_flags(args, queries)
-            )
+            if args.ask:
+                confirm = config.understand.confirm_match
+                reading = read_question(args.ask, queries, embedder, confirm)
+            else:
+                reading = _reading_from_flags(args, queries)
             if reading is None:
                 return 1
-            print(_result(reading, queries, embedder, config.understand))
+            if reading.intent != "open":
+                print(report.printable(_result(reading, queries, embedder, config.understand)))
+            if reading.intent == "open" or args.explain:
+                return explain(reading, queries, embedder, client, config)
         except NameNotFound as exc:
             print(exc, file=sys.stderr)
             return 1
+    return 0
+
+
+def _note(text: str) -> None:
+    print(f"- {text}", file=sys.stderr)
+
+
+def _show_status(text: str) -> None:
+    """Show a temporary message on the current line, replacing the one before."""
+    if sys.stderr.isatty():
+        print(f"\r{text:<20}" + ("" if text else "\r"), end="", file=sys.stderr, flush=True)
+
+
+def explain(
+    reading: Reading,
+    queries: CodeQueries,
+    embedder: Embedder | None,
+    client: ModelClient,
+    config: Config,
+) -> int:
+    """Stream an explanation by the model, then check the code it cites."""
+    print()
+    parts: list[str] = []
+    finish_reason = None
+    try:
+        context = client.context_size(client.resolve()).tokens
+        prompt = understand.prepare(reading, queries, client, config, embedder, context, _note)
+        _note(
+            f"Sending {len(prompt.shown)} pieces of code and {len(prompt.outlined)} outlines "
+            f"(about {prompt.tokens:,} tokens) to {config.model.name}\n"
+        )
+        room = int(context * (1 - MARGIN)) - prompt.tokens
+        output = output_limit(context, config.model.max_output_tokens)
+        for chunk in client.chat(prompt.messages, output, most_tokens=room):
+            if chunk.kind == "thinking" and not parts:
+                _show_status("Thinking...")
+            elif chunk.kind == "text":
+                if not parts:
+                    _show_status("")
+                parts.append(report.printable(chunk.text))
+                print(parts[-1], end="", flush=True)
+            elif chunk.kind == "end":
+                finish_reason = chunk.finish_reason
+    except (ModelError, PromptTooLarge) as exc:
+        _show_status("")
+        if parts:
+            print("\n\n[This answer is incomplete.]")
+        print(exc, file=sys.stderr)
+        return 1
+    print()
+    if finish_reason == "length":
+        print("\n[This answer was cut off. Increase model.max_output_tokens.]")
+    if problems := check_citations("".join(parts), prompt, queries):
+        print("\nCheck these references, which may be wrong:")
+        for problem in problems:
+            print(f"  {problem}")
     return 0
 
 
@@ -248,7 +309,10 @@ def _result(
 def read_question(
     text: str, queries: CodeQueries, embedder: Embedder | None, confirm: bool
 ) -> Reading | None:
-    """Work out what a typed question asks. None if it was not matched or not confirmed."""
+    """Work out what a typed question asks. None if there is nobody to choose a suggestion.
+
+    A question for the model is returned with the intent "open".
+    """
     reading = match_rules(text, queries)
     if reading and not confirm:
         print(f"{reading.question(queries)}\n")
@@ -260,8 +324,8 @@ def read_question(
         except ModelError as exc:
             print(f"Note: only checked for known wordings. {exc}\n", file=sys.stderr)
     if not readings:
-        print(f"The code graph alone cannot answer this question.\n{NEEDS_MODEL}")
-        return None
+        print("The code graph alone cannot answer this question, so the model will.")
+        return Reading("open", text)
 
     options = [item.question(queries) for item in readings]
     print("Is this your question?" if reading else "Did you mean one of these?")
@@ -277,8 +341,7 @@ def read_question(
     while True:
         choice = input("Choose [1]: ").strip().lower() or "1"
         if choice == "m":
-            print(f"\n{NEEDS_MODEL}")
-            return None
+            return Reading("open", text)
         if choice in map(str, range(1, len(options) + 1)):
             print()
             return readings[int(choice) - 1]

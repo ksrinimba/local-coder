@@ -1,0 +1,161 @@
+# Phase 2 design spec: Debug, then Add feature
+
+Date: 2026-12-23. Status: draft for review.
+Background: [proposal.md](proposal.md), [phase-1-foundation.md](phase-1-foundation.md)
+
+## Goal
+
+Pick a failing test, and get a small fix that has already passed the tests, shown as a diff. Nothing in
+the project changes until you accept it. Adding features then uses the same parts.
+
+**Principle:** Python finds the relevant code, makes the edits, runs the tests and decides whether a
+fix works. The model only proposes the change.
+
+**In scope:** running tests, edits, diffs, undo, Debug, Add feature.
+
+**Out of scope:** new projects, refactoring, installing packages, any git command that changes
+something, test runners other than `pytest`, systems other than macOS.
+
+## What was measured
+
+`flint` got seven bugs, one at a time, planted in scratch copies of `mini-coding-agent`. The prompt
+held one failing test, its output and the code that the test ran. A fix counts only if all tests pass.
+
+| Thinking limit | Edit as search/replace | Edit as whole function |
+|---|---|---|
+| 512 | 5 of 7, 14-18 s | 5 of 7, 16-24 s |
+| 2,048 | 6 of 7, 15-50 s | 6 of 7, 20-56 s, once 264 s |
+
+- **The edit format does not affect success.** Search/replace is faster and can change any line.
+- **All 28 replies could be applied.** The failures were wrong or empty fixes, not
+  broken edits.
+- **All tests must run.** One wrong fix passed the test that the model was shown, but another test that
+  the bug had broken still failed.
+- **Showing the model its failed fix did not help.** It rescued neither of the two failed bugs, and
+  for one it proposed the same change again. Starting afresh with more thinking fixed one of them.
+
+This is a small set of one-line bugs in one file, tried once each. Real bugs will be harder. The
+benchmark in step 5 must confirm these numbers.
+
+## User flow
+
+```
+Goal      Understand / Fix a failing test / Add a feature
+Tests     Confirm the test command, once for each project
+Pick      Run the tests, then choose a failure
+Work      Find code -> propose -> run in a copy, with progress
+Result    Cause, diff and test results
+Next      Apply / Try again with more thinking / Tell it what is wrong / Show the code sent / Discard
+Applied   Undo / Next failure / Done
+```
+
+If no test fails, it says so. Bugs without a failing test come later: see "Open question".
+
+## Keeping the project safe
+
+1. **Work in a copy.** Fixes are made and tested in a temporary copy, which includes uncommitted work.
+   It holds the files git lists (tracked, plus untracked and not ignored), or the whole folder
+   without environments and caches if there is no git.
+2. **Confine the tests.** Running tests runs project code, and code the model just wrote. On macOS,
+   `sandbox-exec` lets it write only to the copy and a temporary folder, and blocks the network. This
+   was checked here: 19 tests passed at normal speed, and a write elsewhere and a connection
+   were refused. Apple calls the tool deprecated, so it is tested at the start of each session. If it
+   fails, every diff needs approval before it is run.
+3. **Apply only on approval.** Each file must still be as it was when copied, otherwise nothing is
+   applied. Files are replaced one by one, and all are restored if one fails.
+4. **Undo.** The original files are kept in `~/.local-coder/changes/` (private, like sessions). Undo
+   refuses if a file has changed since.
+5. **Never:** commit, install packages, edit outside the project, or take the test command from the
+   project without asking.
+
+The confined code can still read your files. It cannot send them anywhere, but the test output goes to
+the model, which runs on this machine.
+
+**Does the copy behave like the project?** The chosen test must fail in the copy in the same way. If it
+does not, for example because it needs an ignored file or a local server, the app says so and
+stops. It also checks that the tests import the copy, since an installed package can point back to the
+original folder.
+
+## Running tests
+
+- **Command:** the project's own Python (`.venv` or `venv`, otherwise ask) with `-m pytest`. It is shown,
+  confirmed, and saved in `~/.local-coder/`, never in the project.
+- **Limits:** a time limit (default 120 seconds) that stops the whole process group, and a cap on output.
+- **Results** come from pytest's JUnit report, not from reading its text.
+- **Already failing tests** are recorded first. A fix works if the chosen test passes and no test that
+  passed before now fails. Other tests that still fail are listed, as they may have the same cause.
+
+## Debug workflow
+
+1. Run the chosen test alone, recording which project functions it runs. A small pytest plugin does
+   this with `sys.setprofile`. Code run in other processes is missed.
+2. Build the prompt: the test and its helpers, the output, then the functions that ran, closest to the
+   failure first. Code that does not fit is outlined, as in phase 1. The graph adds callers and
+   attributes.
+3. Ask for the cause in one sentence, and the edits, with a thinking limit of 512.
+4. Check the edits, then run the chosen test, then all tests.
+5. If that fails, start afresh once with a limit of 2,048, without mentioning the first fix.
+6. If that fails too, show the better attempt, clearly marked as **not working**. It cannot be applied.
+   The user can add a hint, which usually says more than another automatic try.
+
+**Edits** are search/replace blocks. Each search text must occur exactly once in the file, and the
+result must parse. Edits to tests are refused in Debug, so a test cannot be "fixed" by weakening it.
+
+## Add feature workflow
+
+Built after the benchmark, and not measured yet.
+
+1. **Ask:** what should it do, where (picked from the code graph), and an example of its use.
+2. **Plan:** the model lists the functions to add or change, and the user edits or approves the list.
+3. **Test first:** the model writes a test from the example, and the user approves it. This makes
+   "done" checkable, and the rest is then the Debug workflow with a test that fails.
+4. **Write:** one function at a time, with the graph adding the callers.
+
+## Structure
+
+```
+workspace_copy.py    the copy, applying changes, undo
+testing.py           run pytest, confined, and read the results
+trace_plugin/        the pytest plugin that records which functions ran
+edits.py             read and check search/replace blocks, make diffs
+workflows/debug.py   the Debug workflow
+workflows/feature.py the Add feature workflow
+```
+
+## Configuration
+
+```toml
+[changes]
+test_timeout_seconds = 120
+first_thinking_tokens = 512
+second_thinking_tokens = 2048
+```
+
+A separate model for writing code is possible later, but only one large model fits in memory. The
+benchmark decides whether switching is worth it.
+
+## Build steps
+
+1. Copy, apply and undo, without a model.
+2. Run tests confined, read the results, and record which functions ran.
+3. Edits and the Debug workflow as `local-coder --fix TEST`.
+4. Debug in the interview.
+5. Benchmark: 15-20 bugs, in several projects, some spanning functions. Run it again for each change
+   of prompt or model.
+6. Add feature.
+
+Each step ends with tests, and stops for review.
+
+## Done when
+
+- [ ] The project is unchanged, byte for byte, until Apply, and again after Undo.
+- [ ] A test that tries to write outside the copy, or to use the network, cannot.
+- [ ] A fix that breaks another test is never shown as working.
+- [ ] Ctrl-C at any point leaves no changed files, running tests or temporary copies.
+- [ ] The benchmark results are recorded here, including the failures.
+
+## Open question
+
+**Bugs without a failing test.** Should the app write a test that reproduces a traceback or a described
+problem, and ask you to approve it? This fits the design, but whether `flint` writes such tests well is
+not known. The plan is to measure it in step 5.

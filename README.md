@@ -34,8 +34,8 @@ workaround that LM Studio does not document:
 launchctl setenv LLAMA_ARG_CACHE_RAM 0
 ```
 
-On a 24 GB Mac running `flint`, both changes together cut swap use after 10 questions from 7.4 GB to
-0.8 GB, with no change in speed.
+On a 24 GB Mac running `flint` with a context of 32,768, swap use after 10 questions was 7.4 GB before
+turning this off and restarting LM Studio, and 0.8 GB after, with no change in speed.
 
 ## Usage
 

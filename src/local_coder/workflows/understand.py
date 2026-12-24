@@ -1,6 +1,6 @@
 """Explain a project: gather facts and code from the graph, then ask the model."""
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
 from local_coder import meaning, report
@@ -61,11 +61,19 @@ def prepare(
     embedder: Embedder | None,
     context_tokens: int,
     note: Callable[[str], None] = lambda text: None,
+    earlier: Sequence[tuple[str, str]] = (),
+    keep: Sequence[Node] = (),
 ) -> Prompt:
-    """Build the prompt that answers a question."""
+    """Build the prompt that answers a question.
+
+    A follow-up question also has the earlier questions with their answers, oldest first, and the
+    code to keep from them.
+    """
     settings = config.understand
     if reading.intent in ("open", "search"):
-        gathered = _open_question(reading.text, queries, client, config, embedder, note)
+        gathered = _open_question(
+            reading.text, queries, client, config, embedder, note, earlier, keep
+        )
     elif reading.intent == "overview":
         gathered = _overview(reading, queries)
     elif reading.intent == "path":
@@ -83,6 +91,7 @@ def prepare(
         gathered.related,
         queries,
         budget,
+        earlier,
     )
 
 
@@ -125,7 +134,20 @@ def _symbol(reading: Reading, queries: CodeQueries, depth: int) -> Gathered:
         facts = report.calls(queries, targets, found)
         links = found.links
     question = reading.text or reading.question(queries)
-    return Gathered(question, facts, targets, [link.node for link in links])
+    inside = _most_used_inside(targets, queries)  # matters if the whole does not fit
+    return Gathered(question, facts, targets, _unique([*inside, *(link.node for link in links)]))
+
+
+def _most_used_inside(targets: list[Node], queries: CodeQueries) -> list[Node]:
+    """The functions and methods in a file or class, most used first."""
+    found, waiting = [], [node for node in targets if node.kind in ("module", "class")]
+    while waiting:
+        for child in queries.contents(waiting.pop()):
+            if child.kind == "class":
+                waiting.append(child)
+            elif child.kind in ("function", "method"):
+                found.append(child)
+    return sorted(found, key=lambda node: (-queries.use_count(node), node.start_line))
 
 
 def _open_question(
@@ -135,17 +157,21 @@ def _open_question(
     config: Config,
     embedder: Embedder | None,
     note: Callable[[str], None],
+    earlier: Sequence[tuple[str, str]],
+    keep: Sequence[Node],
 ) -> Gathered:
     tests = config.understand.show_tests or asks_about_tests(text)
     named = [node for group in meaning.names_in(text, queries) for node in group]
-    found, problem = meaning.search_or_words(text, queries, embedder, SEARCH_RESULTS, tests)
+    # "Why does it do that?" only makes sense together with the question before it.
+    context = f"{earlier[-1][0]} {text}" if earlier else text
+    found, problem = meaning.search_or_words(context, queries, embedder, SEARCH_RESULTS, tests)
     if problem:
         note(f"Searching by words only. {problem}")
-    primary = _unique([*named, *found])
+    primary = _unique([*named, *keep, *found])
     if config.understand.allow_model_lookup:
         note("Checking whether more code is needed")
         try:
-            searches = _lookup(text, primary, client, config)
+            searches = _lookup(context, primary, client, config)
         except ModelError:  # the lookup is only a bonus
             note("Continuing without the extra lookup, because the model did not finish it")
             searches = []
@@ -191,5 +217,5 @@ def _lookup(text: str, found: list[Node], client: BaseModelClient, config: Confi
         {"role": "user", "content": f"Question: {text}\n\nCode found so far:\n{listing or 'none'}"},
     ]
     limit = min(LOOKUP_TOKENS, config.model.max_output_tokens)
-    reply = client.choose(messages, LOOKUP_SCHEMA, limit, most_tokens=limit)
+    reply = client.choose(messages, LOOKUP_SCHEMA, limit)
     return [search.strip() for search in reply["searches"] if search.strip()]

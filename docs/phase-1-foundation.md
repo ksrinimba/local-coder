@@ -22,33 +22,42 @@ Phase 1 never modifies the user's source. Goals that are not built yet are not s
 ```
 Project    Resume last session / Current folder / Recent / Enter path
 Indexing   Build or refresh the code graph, with progress
-Goal       Understand
-Scope      Whole project / A file / A function or class   [searchable list from the graph]
-Focus      Depends on scope, see below
-Brief      Scope, focus, code to be included -> Go / Edit / Cancel
-Result     Answer -> Follow-up / New task / Quit
+Question   Whole project / A file / A function or class / In your own words
+Focus      Depends on the choice, see below; code is picked from a searchable list
+Answer     From the graph, or streamed from the model
+Next       Try again / Follow-up / Let the model explain this / New question / Other project / Quit
 ```
 
-| Focus | Scopes | Needs the model? |
+| Focus | For | Needs the model? |
 |---|---|---|
-| Overview | project, file | Yes |
-| How does it work? | file, symbol | Yes |
-| Who uses it? What might break? | file, symbol | No; explanation optional |
-| How does A reach B? | symbol, plus a second symbol | No; explanation optional |
-| Specific question (free text) | all | Yes |
+| Overview | project | No; explanation optional |
+| How does it work? | file, function, class | Yes |
+| Who uses it? What might break? | file, function, class | No; explanation optional |
+| Which tests reach it? | file, function, class | No; explanation optional |
+| What does it call and use? | file, function, class | No; explanation optional |
+| How does A reach B? | function, class | No; explanation optional |
+| Own words | anything | Depends, see "Typed questions" |
 
-The server and model come from the config file, so the interview does not ask about them. Focus
-types that need no model still work when the server is down.
+"Try again" is only offered if the answer is incomplete. There is no menu for the goal while
+Understand is the only one, and no confirmation before the model starts: it says what it sends, and
+can be cancelled.
 
-Ctrl-C during generation cancels that step and returns to the Result menu. At a menu, it exits.
+The server and model come from the config file, so the interview does not ask about them. Questions
+that need no model still work when the server is down.
+
+Ctrl-C while the model works cancels the answer, keeps the partial text and returns to the menu. At a
+menu, it exits.
+
+`local-coder` starts the interview, and `--project` skips the first menu. It needs a terminal.
 
 ## Structure
 
 ```
 src/local_coder/
-  cli.py          entry point, flags, main loop
+  cli.py          entry point and flags
+  console.py      answer a question and print it, for the flags and the interview
   config.py       load and validate config.toml
-  interview.py    questions -> Brief
+  interview.py    menus and follow-up questions
   model.py        ModelClient, FakeModelClient
   project.py      file discovery, path sandbox
   graph/
@@ -131,7 +140,7 @@ class ModelClient:
 - **Loading:** never load or unload models without asking.
 - **Reasoning models:** `reasoning_content` arrives separately from `content` and uses up
   `max_tokens`. Show it as "thinking", never as the answer. If `finish_reason` is `length` with
-  empty content, retry once with a larger limit.
+  empty content, say that the limit was used up. A silent retry could take minutes.
 - **Bad structured output:** validate, retry once with the error, then continue without it.
 
 **Checked on this machine:** LM Studio returned valid JSON for a schema request to `flint`, but
@@ -149,7 +158,7 @@ This replaces `history_text()` and `clip()`.
   purpose.
 - **Order:** instructions first, the question last.
 - **Priority when space is short:** (1) instructions and question, (2) the main code, (3) graph
-  facts, (4) related code. Earlier turns come with follow-up questions in step 6.
+  facts, (4) earlier questions and answers, (5) related code.
 - **No silent cuts:** code is included whole, with line numbers, or as an outline (signature,
   docstring and contents) that says the code is not shown. When there are several pieces, one may take
   at most a third of the prompt.
@@ -294,7 +303,8 @@ Of the 18 that need the model, 14 went straight to it and 4 got a suggestion fir
 2. **Gather:** the kind of question decides what is sent.
    - Overview: the graph's overview, the start of `README.md`, entry points and what they call, and
      the most used code.
-   - Uses and calls: the target, the graph's answer, and the code it names.
+   - Uses and calls: the target, the graph's answer, and the code it names. If a file or class does
+     not fit, its most used functions are added.
    - Path: every function on the path.
    - Open question: code named in it, the 8 best search results, and what those use or are used by.
 3. **Lookup (open questions only):** show the model what was found and let it propose up to 3 more
@@ -308,31 +318,36 @@ Of the 18 that need the model, 14 went straight to it and 4 got a suggestion fir
 **Measured:** on 30 questions about four codebases, the prompt contained the right code in full for 28
 without the lookup. For one of the other two, the model's own search words found it (measured with 6
 search results). The lookup usually takes 10 to 25 seconds, so its thinking is limited to 1,000
-tokens, and a failed lookup never stops the answer. Answers from `flint` took 30 to 85 seconds or
-more. It thinks for 1,000 to over 4,000 tokens, and neither asking it to think briefly nor sending
+tokens, and a failed lookup never stops the answer. Answers from `flint` took 30 seconds to over
+two minutes. It thinks for 1,000 to over 4,000 tokens, and neither asking it to think briefly nor sending
 less code changed that, so `max_output_tokens` has to be generous.
 
 Control characters are removed from everything printed, so project or model text cannot affect the
 terminal.
 
-A follow-up keeps the current nodes and runs the workflow as a free-text question.
+A follow-up question that no rule matches goes to the model. It keeps the 4 main pieces of code from
+the answer before, searches with both questions together, and adds the earlier questions and answers,
+latest first, in up to a quarter of the prompt. Lines that only an earlier answer cites do not count
+as shown to the model.
 
 ## Sessions
 
-JSON in `~/.local-coder/sessions/`, holding the brief, the nodes used, and questions and answers.
-Source is re-read on resume, so it is never stale. Recent projects are taken from saved sessions.
-Config, graphs and sessions all stay outside the project, so Understand leaves no files behind.
+One JSON file for each conversation in `~/.local-coder/sessions/`, saved after every answer and
+readable only by the user. It holds questions, answers and ids of code, never source as such, though
+answers can quote some. Source is re-read on resume, so it is never stale. Recent projects are taken
+from saved sessions. Damaged files are skipped. Sessions are not deleted automatically. Config, graphs
+and sessions all stay outside the project, so Understand leaves no files behind.
 
 ## Errors
 
 | Situation | Behavior |
 |---|---|
 | Config missing | Create it from the template and show its path |
-| Server not found | Show the URL and name `server.base_url`; offer Retry or model-free questions |
-| Model not found or not loaded | Name `model.name`, list available models; ask before loading |
+| Server not found | Show the URL and name `server.base_url`; offer "Try again" and other questions |
+| Model not found or not loaded | Name `model.name`; `--check` lists the models. Never load one |
 | No Python files | Say so and return to project selection |
-| Context too small for the target | Warn in the brief and suggest a narrower scope |
-| Connection lost mid-answer | Keep the partial text, marked incomplete; offer Retry |
+| Context too small for the target | Send an outline that says so; report it if not even the question fits |
+| Connection lost mid-answer | Keep the partial text, marked incomplete; offer "Try again" |
 
 ## Dependencies
 
@@ -352,18 +367,18 @@ Development: `pytest`, `ruff`. Python 3.11+ must be installed first; only 3.9.6 
 
 ## Done when
 
-- [ ] `--check` uses the config file and reports the server, model and context size.
-- [ ] Changing the URL or model requires only a config edit.
-- [ ] On a small fixture project, the graph matches a hand-written list of nodes and edges (tested).
-- [ ] After editing one file, a refresh gives the same graph as a full rebuild (tested).
-- [ ] "Who uses it?" and "How does A reach B?" work with the server stopped.
+- [x] `--check` uses the config file and reports the server, model and context size.
+- [x] Changing the URL or model requires only a config edit.
+- [x] On a small fixture project, the graph matches a hand-written list of nodes and edges (tested).
+- [x] After editing one file, a refresh gives the same graph as a full rebuild (tested).
+- [x] "Who uses it?" and "How does A reach B?" work with the server stopped.
 - [ ] All scopes and focus types work from start to finish on `mini-coding-agent` with LM Studio.
 - [x] On that project, "How does the agent limit prompt size?" puts `history_text` and `clip` in
       the prompt, and the answer cites them correctly.
 - [x] Prompts never exceed the budget, and the target source is never silently cut (tested).
-- [ ] Paths and symlinks outside the project are rejected (tested).
-- [ ] The user's project is unchanged after a run (tested).
-- [ ] The test suite runs without a model server, using `FakeModelClient`.
+- [x] Paths and symlinks outside the project are rejected (tested).
+- [x] The user's project is unchanged after a run (tested).
+- [x] The test suite runs without a model server, using `FakeModelClient`.
 
 ## Decisions
 

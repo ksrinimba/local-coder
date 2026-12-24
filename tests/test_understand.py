@@ -186,3 +186,22 @@ def test_citations_are_checked(queries, citation, problem):
     problems = check_citations(f"It cuts text, see {citation}.", prompt, queries)
     assert len(problems) == (problem is not None)
     assert not problem or problem in problems[0]
+
+
+def test_earlier_turns_give_way_to_code(queries):
+    target = queries.find("clip")
+    earlier = [("old?", "x" * 3000), ("new?", "It cuts app.py:200.")]
+    prompt = assemble("system", "q", "", target, [], queries, 1500, earlier)
+    assert "new?" in prompt.text and "old?" not in prompt.text
+    assert names(prompt.main) == ["clip"]
+    # A line that only an earlier answer mentioned was never shown.
+    assert check_citations("See app.py:200.", prompt, queries)
+
+
+def test_file_that_does_not_fit_brings_its_most_used_code(queries):
+    config = Config()
+    config = replace(config, understand=replace(config.understand, max_prompt_tokens=2000))
+    request = Reading("calls", "How does it work?", (tuple(queries.find("app.py")),))
+    prompt = prepare(request, queries, FakeModelClient([]), config, None, 50_000)
+    assert names(prompt.outlined)[0] == "app"
+    assert {"clip", "Agent.history_text"} <= set(names(prompt.shown))

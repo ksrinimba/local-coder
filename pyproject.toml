@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Interview-driven Python coding agent for small local models"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.27", "jedi>=0.19.2"]
+dependencies = ["httpx>=0.27", "jedi>=0.19.2", "questionary>=2.0", "rich>=13"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6"]

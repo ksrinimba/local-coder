@@ -268,6 +268,9 @@ class CodeQueries:
         lines = {record.path: self._file_lines(record.path) for record in self.files}
         return {path: len(found) - (found[-1] == "") for path, found in lines.items()}
 
+    def use_count(self, node: Node) -> int:
+        return sum(edge.kind in USAGE_KINDS for edge in self._in[node.id])
+
     def contents(self, node: Node) -> list[Node]:
         """What is defined directly inside a module or class, in order."""
         found = [self.nodes[child] for child in self._children[node.id]]

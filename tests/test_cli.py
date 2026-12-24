@@ -1,6 +1,7 @@
 import pytest
 
-from local_coder import cli
+from local_coder import cli, meaning
+from local_coder.intent import Reading
 from local_coder.model import Chunk, ModelClient, ModelError, ModelInfo, ServerUnavailable
 
 MODELS = [ModelInfo("idle", "idle", False), ModelInfo("coder", "coder", True, 16000, 32768)]
@@ -158,21 +159,21 @@ def test_ask_without_confirmation(ask, tmp_path, capsys):
 def test_ask_without_a_terminal(ask, monkeypatch, capsys):
     assert ask("who calls low?", terminal=False) == 0
     assert "Used directly by" in capsys.readouterr().out
-    readings = [cli.Reading("overview", "")]
-    monkeypatch.setattr(cli.meaning, "suggest", lambda *args: readings)
+    readings = [Reading("overview", "")]
+    monkeypatch.setattr(meaning, "suggest", lambda *args: readings)
     assert ask("tell me what this lot is about", terminal=False) == 1  # never guesses
     assert "no terminal" in capsys.readouterr().out
 
 
 def test_ask_offers_suggestions(ask, monkeypatch, capsys):
-    readings = [cli.Reading("search", "x"), cli.Reading("overview", "")]
-    monkeypatch.setattr(cli.meaning, "suggest", lambda *args: readings)
+    readings = [Reading("search", "x"), Reading("overview", "")]
+    monkeypatch.setattr(meaning, "suggest", lambda *args: readings)
     assert ask("tell me what this lot is about", "2") == 0
     assert "1 Python file" in capsys.readouterr().out
 
 
 def test_ask_says_when_the_model_is_used(ask, answers, monkeypatch, capsys):
-    monkeypatch.setattr(cli.meaning, "suggest", None)  # not consulted for a clear case
+    monkeypatch.setattr(meaning, "suggest", None)  # not consulted for a clear case
     answers(Chunk("thinking", "hmm"), Chunk("text", "See a.py:1"), Chunk("text", "."), END)
     assert ask("why does low exist?") == 0
     output = capsys.readouterr().out

@@ -4,8 +4,8 @@ This is my attempt at creating a coding agent using local SLM/LLM
 
 ## Status
 
-Early development. The config file, LM Studio client (`--check`), code graph (`--index`) and questions
-answered from the graph (`--ask`, `--uses` and others) and explanations by the model work. The interview does not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
+Early development. You can explore and understand existing Python projects. Debugging and writing
+features do not exist yet. See [the proposal](docs/proposal.md) and [the phase 1 spec](docs/phase-1-foundation.md).
 
 ## Setup
 
@@ -21,7 +21,11 @@ local-coder --check
 To build or refresh a project's code graph, run `local-coder --index path/to/project`. The graph is
 stored in `~/.local-coder/graphs/`, and the project is not modified.
 
-Ask about a project in your own words, or use a flag:
+Run `local-coder` in a project to start the interview. Choose what you want to know from menus or ask
+in your own words, ask follow-up questions, and resume later. Conversations are saved in
+`~/.local-coder/sessions/`.
+
+Every question can also be asked with a flag:
 
 ```bash
 cd path/to/project               # or add --project path/to/project

@@ -9,6 +9,7 @@ from local_coder.graph.store import Node
 
 MARGIN = 0.1  # of the context, because token counts are estimates
 MAX_SHARE = 1 / 3  # of the prompt for one piece of code, when there are several
+EARLIER_SHARE = 1 / 4  # of the prompt for earlier questions and answers
 
 
 class PromptTooLarge(Exception):
@@ -37,6 +38,8 @@ class Prompt:
     tokens: int  # estimated
     shown: list[Node] = field(default_factory=list)  # with full source
     outlined: list[Node] = field(default_factory=list)  # without the body
+    main: list[Node] = field(default_factory=list)  # what the question is mostly about
+    evidence: str = ""  # the facts and code, without earlier answers
 
     @property
     def text(self) -> str:
@@ -81,13 +84,15 @@ def assemble(
     related: Iterable[Node],
     queries: CodeQueries,
     budget: int,
+    earlier: Sequence[tuple[str, str]] = (),
 ) -> Prompt:
     """Build a prompt within the budget.
 
-    When space is short, the main code goes first, then the facts, then related code. Code is
-    included as a whole or as an outline that says so, and is never cut in the middle.
+    When space is short, the main code goes first, then the facts, the latest of the earlier
+    questions and answers, and last the related code. Code is included as a whole or as an outline
+    that says so, and is never cut in the middle.
     """
-    template = "{facts}{main}{related}# Question\n{question}"
+    template = "{evidence}{earlier}# Question\n{question}"
     used = estimate_tokens(system) + estimate_tokens(template + question) + 60  # headings
     if used > budget:
         raise PromptTooLarge(
@@ -127,20 +132,35 @@ def assemble(
             break
         room -= cost
         kept.append(line)
+    turns: list[str] = []
+    allowed = min(room, int(budget * EARLIER_SHARE))
+    for asked, answer in reversed(earlier):
+        text = f"Question: {asked}\nAnswer: {answer}"
+        cost = estimate_tokens(text) + 1
+        if cost > allowed:
+            break
+        allowed -= cost
+        room -= cost
+        turns.insert(0, text)
     extra = [text for node in related if (text := include(node, False))]
 
     def section(title: str, parts: list[str], gap: str) -> str:
         return f"# {title}\n{gap.join(parts)}\n\n" if parts else ""
 
+    evidence = (
+        section("Facts from the code graph", kept, "\n")
+        + section("Main code", main, "\n\n")
+        + section("Related code", extra, "\n\n")
+    )
     user = template.format(
-        facts=section("Facts from the code graph", kept, "\n"),
-        main=section("Main code", main, "\n\n"),
-        related=section("Related code", extra, "\n\n"),
+        evidence=evidence,
+        earlier=section("Earlier in this conversation", turns, "\n\n"),
         question=question,
     )
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     tokens = estimate_tokens(system) + estimate_tokens(user)
-    return Prompt(messages, tokens, shown, outlined)
+    included = [node for node in primary if node in shown or node in outlined]
+    return Prompt(messages, tokens, shown, outlined, included, evidence)
 
 
 # Checking answers
@@ -159,7 +179,7 @@ def _citations(text: str) -> list[tuple[str, str, int, int]]:
 def check_citations(answer: str, prompt: Prompt, queries: CodeQueries) -> list[str]:
     """Describe citations of files or lines that do not exist or that the model never saw."""
     seen: dict[str, set[int]] = {}
-    for _, file, first, last in _citations(prompt.text):
+    for _, file, first, last in _citations(prompt.evidence):
         seen.setdefault(file, set()).update(range(first, min(last, first + 100_000) + 1))
     problems = {}
     for written, file, first, last in _citations(answer):

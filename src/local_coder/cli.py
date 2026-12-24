@@ -8,26 +8,27 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from local_coder import __version__, meaning, report
-from local_coder.config import (
-    DEFAULT_CONFIG_PATH,
-    Config,
-    ConfigError,
-    UnderstandConfig,
-    create_if_missing,
-    load,
+from local_coder import __version__
+from local_coder.config import DEFAULT_CONFIG_PATH, Config, ConfigError, create_if_missing, load
+from local_coder.console import (
+    WorkspaceError,
+    answer_from_graph,
+    explain,
+    open_workspace,
+    read_question,
+    show_progress,
 )
-from local_coder.context import MARGIN, PromptTooLarge, check_citations, output_limit
+from local_coder.context import output_limit
 from local_coder.graph.indexer import refresh
 from local_coder.graph.queries import CodeQueries, NameNotFound
 from local_coder.graph.store import CodeGraph, graph_path
-from local_coder.intent import Reading, asks_about_tests, match_rules, needs_model
-from local_coder.meaning import Embedder
+from local_coder.intent import Reading
+from local_coder.interview import Interview, TerminalPrompts
 from local_coder.model import ModelClient, ModelError, ModelInfo, ModelNotReady
 from local_coder.project import Project, ProjectError
-from local_coder.workflows import understand
 
 GRAPH_DIR = DEFAULT_CONFIG_PATH.parent / "graphs"
+SESSION_DIR = DEFAULT_CONFIG_PATH.parent / "sessions"
 
 FLAG_SETTINGS = {
     "base_url": "server.base_url",
@@ -45,7 +46,8 @@ def _context_value(text: str) -> int | str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="local-coder",
-        description="Interview-driven Python coding agent for small local models.",
+        description="Understand a Python project, using its code graph and a small local model. "
+        "Without a question or command, starts an interview.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("--check", action="store_true", help="check the config, server and model")
@@ -60,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     group = parser.add_argument_group("questions about a project")
     group.add_argument(
-        "--project", type=Path, default=Path("."), help="project folder (default: current)"
+        "--project", type=Path, help="project folder (default: current; asked for in the interview)"
     )
     question = group.add_mutually_exclusive_group()
     question.add_argument("--ask", metavar="QUESTION", help="ask in your own words")
@@ -127,12 +129,6 @@ def _counts(items: Sequence[str]) -> str:
     return ", ".join(f"{count:,} {name}" for name, count in Counter(items).most_common()) or "none"
 
 
-def _show_progress(stage: str, done: int, total: int, unit: str = "files") -> None:
-    if sys.stderr.isatty():
-        end = "\n" if done == total else ""
-        print(f"\r{stage} {done:,}/{total:,} {unit}", end=end, file=sys.stderr, flush=True)
-
-
 def index(folder: Path) -> int:
     """Refresh a project's code graph and summarise it."""
     try:
@@ -140,7 +136,7 @@ def index(folder: Path) -> int:
         path = graph_path(GRAPH_DIR, project.root)
         started = time.perf_counter()
         with CodeGraph(path) as graph:
-            result = refresh(project, graph, _show_progress)
+            result = refresh(project, graph, show_progress)
             elapsed = time.perf_counter() - started
             nodes, edges = graph.nodes(), graph.edges()
     except (ProjectError, OSError, sqlite3.Error) as exc:
@@ -167,101 +163,45 @@ def index(folder: Path) -> int:
 
 
 def answer(args: argparse.Namespace, config: Config) -> int:
-    """Refresh the graph, then answer one question from it."""
+    """Answer one question given by flags."""
     try:
-        project = Project(args.project)
-        graph = CodeGraph(graph_path(GRAPH_DIR, project.root))
-    except (ProjectError, OSError, sqlite3.Error) as exc:
-        print(f"Could not index {args.project}: {exc}", file=sys.stderr)
-        return 1
-    with graph, ModelClient(config) as client:
-        try:
-            result = refresh(project, graph, _show_progress)
-            queries = CodeQueries(graph, project)
-        except (ProjectError, OSError, sqlite3.Error) as exc:
-            print(f"Could not index {args.project}: {exc}", file=sys.stderr)
-            return 1
-        if result.failed_lookups or result.unparsed:
-            print(
-                f"Note: {len(result.unparsed)} files could not be parsed and "
-                f"{result.failed_lookups} names could not be looked up, so answers may be "
-                "incomplete.\n",
-                file=sys.stderr,
-            )
-        model = config.understand.intent_model
-        embedder = Embedder(client, model, graph, _show_progress) if model else None
-        try:
+        with open_workspace(args.project or Path("."), config, GRAPH_DIR) as workspace:
             if args.ask:
-                confirm = config.understand.confirm_match
-                reading = read_question(args.ask, queries, embedder, confirm)
+                reading = read_question(args.ask, workspace, choose_by_number)
             else:
-                reading = _reading_from_flags(args, queries)
+                reading = _reading_from_flags(args, workspace.queries)
             if reading is None:
                 return 1
             if reading.intent != "open":
-                print(report.printable(_result(reading, queries, embedder, config.understand)))
+                print(answer_from_graph(reading, workspace))
             if reading.intent == "open" or args.explain:
-                return explain(reading, queries, embedder, client, config)
-        except NameNotFound as exc:
-            print(exc, file=sys.stderr)
-            return 1
-    return 0
-
-
-def _note(text: str) -> None:
-    print(f"- {text}", file=sys.stderr)
-
-
-def _show_status(text: str) -> None:
-    """Show a temporary message on the current line, replacing the one before."""
-    if sys.stderr.isatty():
-        print(f"\r{text:<20}" + ("" if text else "\r"), end="", file=sys.stderr, flush=True)
-
-
-def explain(
-    reading: Reading,
-    queries: CodeQueries,
-    embedder: Embedder | None,
-    client: ModelClient,
-    config: Config,
-) -> int:
-    """Stream an explanation by the model, then check the code it cites."""
-    print()
-    parts: list[str] = []
-    finish_reason = None
-    try:
-        context = client.context_size(client.resolve()).tokens
-        prompt = understand.prepare(reading, queries, client, config, embedder, context, _note)
-        _note(
-            f"Sending {len(prompt.shown)} pieces of code and {len(prompt.outlined)} outlines "
-            f"(about {prompt.tokens:,} tokens) to {config.model.name}\n"
-        )
-        room = int(context * (1 - MARGIN)) - prompt.tokens
-        output = output_limit(context, config.model.max_output_tokens)
-        for chunk in client.chat(prompt.messages, output, most_tokens=room):
-            if chunk.kind == "thinking" and not parts:
-                _show_status("Thinking...")
-            elif chunk.kind == "text":
-                if not parts:
-                    _show_status("")
-                parts.append(report.printable(chunk.text))
-                print(parts[-1], end="", flush=True)
-            elif chunk.kind == "end":
-                finish_reason = chunk.finish_reason
-    except (ModelError, PromptTooLarge) as exc:
-        _show_status("")
-        if parts:
-            print("\n\n[This answer is incomplete.]")
+                result = explain(reading, workspace)
+                return 130 if result.cancelled else int(result.failed)
+    except (WorkspaceError, NameNotFound) as exc:
         print(exc, file=sys.stderr)
         return 1
-    print()
-    if finish_reason == "length":
-        print("\n[This answer was cut off. Increase model.max_output_tokens.]")
-    if problems := check_citations("".join(parts), prompt, queries):
-        print("\nCheck these references, which may be wrong:")
-        for problem in problems:
-            print(f"  {problem}")
     return 0
+
+
+def choose_by_number(message: str, options: Sequence[str], certain: bool) -> int | str | None:
+    """Let the user choose. Without a terminal, only a certain reading is accepted."""
+    print(message)
+    for number, option in enumerate(options, 1):
+        print(f"  {number}  {option}")
+    print("  m  No, ask the model instead")
+    if not sys.stdin.isatty():
+        if certain:
+            print()
+            return 0
+        print("\nThere is no terminal to choose in. Ask again using one of the wordings above.")
+        return None
+    while True:
+        choice = input("Choose [1]: ").strip().lower() or "1"
+        if choice == "m":
+            return "model"
+        if choice in map(str, range(1, len(options) + 1)):
+            print()
+            return int(choice) - 1
 
 
 def _reading_from_flags(args: argparse.Namespace, queries: CodeQueries) -> Reading:
@@ -281,70 +221,15 @@ def _reading_from_flags(args: argparse.Namespace, queries: CodeQueries) -> Readi
     return Reading(intent, "", tuple(tuple(queries.find(name)) for name in names))
 
 
-def _result(
-    reading: Reading, queries: CodeQueries, embedder: Embedder | None, settings: UnderstandConfig
-) -> str:
-    targets = [list(group) for group in reading.targets]
-    depth = settings.max_graph_depth
-    tests = settings.show_tests or asks_about_tests(reading.text)
-    if reading.intent == "overview":
-        return report.overview(queries.overview())
-    if reading.intent == "uses":
-        return report.uses(queries, targets[0], queries.uses(targets[0], depth), tests)
-    if reading.intent == "calls":
-        return report.calls(queries, targets[0], queries.calls(targets[0], depth))
-    if reading.intent == "path":
-        return report.path(queries, *targets)
-    if targets:
-        return report.location(targets[0])
-    if embedder:
-        try:
-            matches = meaning.search(reading.text, queries, embedder, with_tests=tests)
-            return report.search(queries, matches)
-        except ModelError as exc:
-            print(f"Note: searching by words only. {exc}\n", file=sys.stderr)
-    return report.search(queries, queries.search(reading.text, with_tests=tests))
-
-
-def read_question(
-    text: str, queries: CodeQueries, embedder: Embedder | None, confirm: bool
-) -> Reading | None:
-    """Work out what a typed question asks. None if there is nobody to choose a suggestion.
-
-    A question for the model is returned with the intent "open".
-    """
-    reading = match_rules(text, queries)
-    if reading and not confirm:
-        print(f"{reading.question(queries)}\n")
-        return reading
-    readings = [reading] if reading else []
-    if not reading and embedder and text.strip() and not needs_model(text):
-        try:
-            readings = meaning.suggest(text, queries, embedder)
-        except ModelError as exc:
-            print(f"Note: only checked for known wordings. {exc}\n", file=sys.stderr)
-    if not readings:
-        print("The code graph alone cannot answer this question, so the model will.")
-        return Reading("open", text)
-
-    options = [item.question(queries) for item in readings]
-    print("Is this your question?" if reading else "Did you mean one of these?")
-    for number, option in enumerate(options, 1):
-        print(f"  {number}  {option}")
-    print("  m  No, ask the model instead")
-    if not sys.stdin.isatty():
-        if reading:
-            print()
-            return reading
-        print("\nThere is no terminal to choose in. Ask again using one of the wordings above.")
-        return None
-    while True:
-        choice = input("Choose [1]: ").strip().lower() or "1"
-        if choice == "m":
-            return Reading("open", text)
-        if choice in map(str, range(1, len(options) + 1)):
-            print()
-            return readings[int(choice) - 1]
+def interview(folder: Path | None, config: Config) -> int:
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("The interview needs a terminal. See --help for questions as flags.", file=sys.stderr)
+        return 2
+    try:
+        Interview(TerminalPrompts(), config, GRAPH_DIR, SESSION_DIR).run(folder)
+    except (KeyboardInterrupt, EOFError):
+        return 130
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -373,8 +258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print()
             return 130
     if not args.check:
-        print("The interview is not built yet. See --help for what works.")
-        return 0
+        return interview(args.project, config)
     with ModelClient(config) as client:
         try:
             return check(config, client)

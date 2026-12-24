@@ -137,13 +137,11 @@ def test_unreachable_server_names_the_setting():
 ONLY_THINKING = [Chunk("thinking", "..."), Chunk("end", finish_reason="length")]
 
 
-def test_retries_once_with_a_larger_limit_when_thinking_uses_it_all():
-    client = FakeModelClient([ONLY_THINKING, "answer"])
-    assert "answer" in [chunk.text for chunk in client.chat(MESSAGES, 100)]
-    assert [request["max_tokens"] for request in client.requests] == [100, 200]
-
+def test_fails_when_thinking_uses_the_whole_limit():
+    client = FakeModelClient([ONLY_THINKING])
     with pytest.raises(ModelError, match="max_output_tokens"):
-        list(FakeModelClient([ONLY_THINKING, ONLY_THINKING]).chat(MESSAGES, 100))
+        list(client.chat(MESSAGES, 100))
+    assert len(client.requests) == 1  # a silent retry could take minutes
 
 
 def test_choose_retries_with_the_problem_then_gives_up():

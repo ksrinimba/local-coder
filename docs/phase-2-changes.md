@@ -65,6 +65,18 @@ seen. "Right" is judged by reading the fixes, because a wrong fix can pass the t
 - **Writing a test from a description** worked for 6 of 12 bugs. Three tests passed despite the bug, which
   the app can notice. Three failed for a wrong reason, which only the user can.
 
+- **`devstral-small-2-24b` is not better.** With a context of 32,768 and prompts of up to 13,107 tokens
+  (40%), it passed 7 of 22 and got 3 right, in 41 minutes instead of 21. Swap reached 3.9 GB.
+- **Larger prompts: no clear gain.** For the nine bugs where code was left out, `devstral` had these results.
+  One fix worked only with the small prompt, and one bug failed in one run and passed in another with the
+  same prompt size, so a difference this small may be chance.
+
+| Prompt limit, same nine bugs | Passed the check | Right | Average time |
+|---|---|---|---|
+| 6,553 tokens | 2 | 0 | 119 s |
+| 13,107 tokens | 4 | 1 | 176 s |
+| `flint`, 12,000 tokens | 2 | 1 | 71 s |
+
 Each number is from a single run.
 
 ## User flow
@@ -194,7 +206,7 @@ benchmark decides whether switching is worth it.
 3. Edits and the Debug workflow as `local-coder --fix TEST`, and `--undo`. *(built)*
 4. Debug in the interview. *(built)*
 5. Benchmark: 22 bugs in several projects, some spanning functions. Run it again for each change
-   of prompt or model. *(built: `benchmark/run.py`; done for `flint`, other models still to compare)*
+   of prompt or model. *(built: `benchmark/run.py`; done for `flint` and `devstral`)*
 6. Add feature.
 
 Each step ends with tests, and stops for review.

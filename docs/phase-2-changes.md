@@ -44,7 +44,7 @@ benchmark below shows that these numbers do not hold for harder bugs.
 ### Benchmark with realistic bugs (step 5)
 
 `benchmark/` plants 22 bugs in six projects: 3 wrong lines, 15 with lines missing, and 4 where two
-functions are wrong. 16 are in popular libraries, which a model may know, and 6 in code it cannot have
+functions are wrong. 17 are in popular libraries, which a model may know, and 5 in code it cannot have
 seen. "Right" is judged by reading the fixes, because a wrong fix can pass the tests.
 
 | `flint` | Passed the check | Right |
@@ -77,7 +77,44 @@ seen. "Right" is judged by reading the fixes, because a wrong fix can pass the t
 | 13,107 tokens | 4 | 1 | 176 s |
 | `flint`, 12,000 tokens | 2 | 1 | 71 s |
 
-Each number is from a single run.
+- **Two smaller models did worse** on six bugs with short prompts, all with a context of 32,768. None got
+  enough right to be worth running all 22.
+- **`FrogMini-14B`** (Microsoft, trained to fix bugs in many steps) does not suit our single reply. In five
+  of the six it kept writing one proposal after another until it reached 8,192 tokens, about 10 minutes for
+  each try. An agent that lets it run tools might do better; that was not tested.
+
+| Same six bugs | Passed the check | Right | Time for all six |
+|---|---|---|---|
+| `flint` | 3 | 2 | 4.5 min |
+| `devstral-small-2-24b` | 1 | 0 | 7 min |
+| `qwen2.5-coder-14b` | 1 | 0 | 3.5 min |
+| `FrogMini-14B`, 4-bit | 0 | 0 | 98 min |
+
+- **Real values from the failing run did not help `flint`.** A trace recorded arguments, changed variables
+  and results, in at most 4,000 tokens. They took space from the code, because the prompt kept its size.
+- **Working in steps did not clearly help either.** The model could look at code, run Python, edit and see
+  the test results. It fixed some other bugs, but not more of them.
+
+| `flint`, all 22 bugs | Passed the check | Right | Time |
+|---|---|---|---|
+| One reply (the normal workflow) | 7 | 5 | 21 min |
+| One reply, with values | 5 | 1 | 28 min |
+| In steps | 8 | 5 | 44 min |
+| In steps, with values | 7 | 5 | 51 min |
+
+- **`qwen3-14b` (4-bit) is not better.** Its thinking can be limited or turned off, but it writes about 16
+  tokens/s, against 52 for `flint`. It ran only the six short bugs.
+
+| `qwen3-14b`, same six bugs | Passed the check | Right | Time |
+|---|---|---|---|
+| Normal workflow, 512 then 2,048 | 1 | 0 | 19 min |
+| Normal workflow, thinking off | 0 | 0 | 3 min |
+| With values, 512 then 2,048 | 2 | 1 | 14 min |
+| With values, thinking off, one try | 0 | 0 | 2.5 min |
+| In steps, with values | 1 | 0 | 42 min |
+
+Each number is from a single run. The scripts for values and steps were experiments, and are not in the
+repository.
 
 ## User flow
 
@@ -206,8 +243,9 @@ benchmark decides whether switching is worth it.
 3. Edits and the Debug workflow as `local-coder --fix TEST`, and `--undo`. *(built)*
 4. Debug in the interview. *(built)*
 5. Benchmark: 22 bugs in several projects, some spanning functions. Run it again for each change
-   of prompt or model. *(built: `benchmark/run.py`; done for `flint` and `devstral`)*
-6. Add feature.
+   of prompt or model. *(built: `benchmark/run.py`; done for `flint` and `devstral`, and six bugs
+   for three smaller models)*
+6. Add feature. *(not started; the project is suspended, see [Status](status.md))*
 
 Each step ends with tests, and stops for review.
 

@@ -7,6 +7,7 @@ This is my attempt at creating a coding agent using local SLM/LLM
 Early development. You can explore and understand existing Python projects, and fix failing tests.
 Writing features does not exist yet. See [the proposal](docs/proposal.md) and the specs for
 [phase 1](docs/phase-1-foundation.md) and [phase 2](docs/phase-2-changes.md).
+The project is suspended for now: see [Status](docs/status.md).
 
 ## Setup
 

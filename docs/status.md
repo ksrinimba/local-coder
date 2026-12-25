@@ -1,8 +1,7 @@
 # Status: suspended on 2026-12-25
 
 `local-coder` is an interview-style command line tool for Python projects. It uses a small model that runs
-locally in LM Studio. When work
-stopped, the local models did not fix bugs reliably enough.
+locally in LM Studio. When work stopped, the local models did not fix bugs reliably enough.
 
 ## What works
 
@@ -10,7 +9,8 @@ stopped, the local models did not fix bugs reliably enough.
   this?" by logic. The model is used only if nothing matches or the user asks for it.
 - **Debug (phase 2, steps 1-5, built).** Pick a failing test, let the model propose a fix, test it in a
   confined copy, then apply it or not, and undo it later. The process works; the fixes are often wrong.
-- **A benchmark** of 22 bugs in six projects: `benchmark/run.py`.
+- **A benchmark** of 22 bugs in six projects: `benchmark/run.py`. The scripts for the experiments below are
+  in [`benchmark/experiments/`](../benchmark/experiments/README.md).
 
 **Not started:** Add feature (phase 2, step 6).
 

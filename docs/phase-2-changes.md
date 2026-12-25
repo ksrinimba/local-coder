@@ -113,8 +113,8 @@ seen. "Right" is judged by reading the fixes, because a wrong fix can pass the t
 | With values, thinking off, one try | 0 | 0 | 2.5 min |
 | In steps, with values | 1 | 0 | 42 min |
 
-Each number is from a single run. The scripts for values and steps were experiments, and are not in the
-repository.
+Each number is from a single run. The scripts for values and steps were experiments, kept
+in `benchmark/experiments/`.
 
 ## User flow
 
